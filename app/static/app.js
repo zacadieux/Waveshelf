@@ -974,7 +974,8 @@ async function metadataPanel() {
   const total = Object.values(al).reduce((a, b) => a + b, 0);
   clearTimeout(S.mdTimer);
   if (st.running) S.mdTimer = setTimeout(async () => { const el = $('#md-panel'); if (el) { el.innerHTML = await metadataPanel(); wireMetadataPanel(); } }, 2000);
-  return `<p class="muted" style="font-size:14px;margin-top:-6px">Albums are matched with <a href="https://musicbrainz.org" target="_blank" rel="noopener"><u>MusicBrainz</u></a> for proper titles, track numbers, years, release types and sorting. Missing artwork comes from the Cover Art Archive and artist photos and bios from Wikipedia. Your music files are never changed.</p>
+  const via = Object.entries(m.matched_by || {}).map(([k, v]) => `${k} ${v}`).join(', ');
+  return `<p class="muted" style="font-size:14px;margin-top:-6px">Albums are matched with ${esc(m.sources.join(', then '))} for proper titles, track numbers, years, release types and sorting. Missing artwork, genres and artist photos are filled in from whichever source has them. Your music files are never changed.</p>
     ${m.enabled ? '' : '<p class="error">Turned off (METADATA_LOOKUP=false).</p>'}
     <div class="stats"><div class="stat"><b>${n('matched') + n('manual')}</b><span>albums matched</span></div>
       <div class="stat"><b>${n('pending') + n('error')}</b><span>waiting</span></div><div class="stat"><b>${n('not_found')}</b><span>not found</span></div>
@@ -982,6 +983,7 @@ async function metadataPanel() {
     <p class="muted" style="font-size:14px">${st.running ? `<b style="color:var(--text)">${esc(st.phase)}…</b> ${esc(st.current)} <br>${st.processed} done this run (MusicBrainz allows about 1 request per second, so a big library takes a while the first time).`
       : st.finished ? `Last run: ${new Date(st.finished * 1000).toLocaleString()}: ${st.processed ? `${st.matched} matched, ${st.not_found} not found` : 'nothing new to look up'}.` : total ? 'Runs automatically after each library scan.' : ''}
       ${st.last_error ? `<br><span class="error">${esc(st.last_error)}</span>` : ''}
+      ${via ? `<br>Matched through ${esc(via)}.` : ''}
       <br>Song recognition for untagged files (AcoustID): ${m.acoustid ? 'on' : m.acoustid_key_set ? 'key set, but <code>fpcalc</code> is missing' : 'off — set ACOUSTID_API_KEY to enable'}.</p>
     <div class="form-row"><button class="btn primary" id="md-run" ${m.enabled ? '' : 'disabled'}>Look up new music now</button>
       <button class="btn" id="md-retry" ${m.enabled ? '' : 'disabled'}>Retry everything not found</button></div>`;
@@ -1058,7 +1060,8 @@ function wireAlbumAdmin() {
     const r = btn.getBoundingClientRect();
     const entries = [{ label: 'Fix album info…', fn: () => fixMatchModal(a) },
       { label: 'Look up online again', fn: async () => { await api(`/albums/${id}/relookup`, { method: 'POST' }); toast('Looking it up…'); setTimeout(route, 4000); } }];
-    if (a.mb_release_id) entries.push({ label: 'View on MusicBrainz', fn: () => window.open(`https://musicbrainz.org/release/${a.mb_release_id}`, '_blank', 'noopener') });
+    const link = sourceLink(a.mb_release_id);
+    if (link) entries.push({ label: `View on ${link.name}`, fn: () => window.open(link.url, '_blank', 'noopener') });
     if (a.mb_status !== 'ignored') entries.push('-', { label: 'Use my file tags (turn off lookup)', fn: async () => {
       if (!await confirmModal('Use file tags only?', 'This album goes back to the information in your files and won’t be looked up automatically again.', 'Use file tags')) return;
       await api(`/albums/${id}/reset`, { method: 'POST' }); toast('Restoring file tags…'); setTimeout(route, 2500);
@@ -1067,9 +1070,19 @@ function wireAlbumAdmin() {
   };
 }
 
+function sourceLink(id) {
+  if (!id) return null;
+  const [p, raw] = id.includes(':') ? id.split(/:(.*)/s) : ['mb', id];
+  return {
+    mb: { name: 'MusicBrainz', url: `https://musicbrainz.org/release/${raw}` },
+    deezer: { name: 'Deezer', url: `https://www.deezer.com/album/${raw}` },
+    itunes: { name: 'Apple Music', url: `https://music.apple.com/album/${raw}` },
+    ytm: { name: 'YouTube Music', url: `https://music.youtube.com/browse/${raw}` },
+  }[p] || null;
+}
 function fixMatchModal(a) {
   openModal(`<h3>Fix album info</h3>
-    <p class="muted" style="margin-top:-8px;font-size:14px">Search MusicBrainz and pick the right release, or paste a MusicBrainz release link.</p>
+    <p class="muted" style="margin-top:-8px;font-size:14px">Pick the right release, or paste a link to it from MusicBrainz, Deezer, Apple Music or YouTube Music.</p>
     <form id="fm" class="form-row"><input class="field" name="q" value="${esc(a.title)}" placeholder="Album title or MusicBrainz link">
       <input class="field" name="artist" value="${esc(a.artist === 'Unknown Artist' ? '' : a.artist)}" placeholder="Artist (optional)" style="max-width:170px">
       <button class="btn primary">Search</button></form>
@@ -1078,13 +1091,14 @@ function fixMatchModal(a) {
   $('#modal').style.width = 'min(640px, 100%)';
   const run = async () => {
     const f = $('#fm'), out = $('#fm-results');
-    out.innerHTML = '<p class="muted">Searching MusicBrainz…</p>';
+    out.innerHTML = '<p class="muted">Searching…</p>';
     try {
       const res = await api(`/albums/${a.id}/candidates?q=${encodeURIComponent(f.q.value)}&artist=${encodeURIComponent(f.artist.value)}`);
       out.innerHTML = res.length ? res.map(r => `<button data-rel="${esc(r.id)}">
-          <img src="https://coverartarchive.org/release/${esc(r.id)}/front-250" alt="" onerror="this.src='/static/fallback.svg'">
-          <span style="min-width:0"><b>${esc(r.title)}</b> <span class="muted">· ${esc(r.artist)}</span><br>
-          <small class="muted">${[r.date, r.country, r.type, r.format, r.track_count ? plural(r.track_count, 'track') : '', r.status].filter(Boolean).map(esc).join(', ')}</small></span></button>`).join('')
+          <img src="${esc(r.cover || '/static/fallback.svg')}" alt="" loading="lazy">
+          <span style="min-width:0;flex:1"><b>${esc(r.title)}</b> <span class="muted">by ${esc(r.artist)}</span><br>
+          <small class="muted">${[r.date, r.country, r.type, r.format, r.track_count ? plural(r.track_count, 'track') : '', r.status].filter(Boolean).map(esc).join(', ')}</small></span>
+          <span class="badge">${esc(r.source)}</span></button>`).join('')
         : '<p class="muted">No releases found. Try a shorter title.</p>';
     } catch (e) { out.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
   };
@@ -1188,6 +1202,7 @@ async function route() {
   const seq = ++routeSeq;
   highlightNav(name);
   hideMenu();
+  if (!$('#modal-wrap').classList.contains('hidden')) closeModal();
   S.lists = {};
   try {
     const html = await view(params, parts[1]);

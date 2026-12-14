@@ -43,6 +43,7 @@ TRACK_COLUMNS = [
     ("tag_mb_album_id", "TEXT"), ("tag_mb_track_id", "TEXT"), ("album_from_folder", "INTEGER DEFAULT 0"),
     ("mb_recording_id", "TEXT"), ("mb_status", "TEXT"), ("artist_credit", "TEXT"),
 ]
+ALBUM_COLUMNS = [("gaps_checked", "INTEGER")]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -268,7 +269,7 @@ def init() -> None:
         conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
         _migrate_v1(conn)
     conn.executescript(SCHEMA)
-    for table, cols in (("artists", ARTIST_COLUMNS), ("tracks", TRACK_COLUMNS)):  # columns added in later versions
+    for table, cols in (("artists", ARTIST_COLUMNS), ("tracks", TRACK_COLUMNS), ("albums", ALBUM_COLUMNS)):  # columns added in later versions
         have = _columns(conn, table)
         for col, typ in cols:
             if col not in have:

@@ -14,13 +14,13 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - New files are picked up by an hourly re-scan, or press **Scan** in Settings
 
 **Online music info (automatic)**
-- Every album is matched against [MusicBrainz](https://musicbrainz.org) for correct titles, spelling, track and disc numbers, the original release year, release type (album, single, EP, live, compilation, soundtrack), record label and genre
+- Every album is matched against [MusicBrainz](https://musicbrainz.org) first, then Deezer, Apple Music and YouTube Music for anything MusicBrainz doesn't know (live recordings, mixtapes, regional releases, new singles). This gives you correct titles, spelling, track and disc numbers, the original release year, release type (album, single, EP, live, compilation, soundtrack), record label and genre
 - Proper sorting: artists use their official sort names ("The Beatles" files under **B**), and discographies are grouped into Albums, Singles & EPs, Live and Compilations, like Spotify
 - Files without tags are identified from their file name ("Artist - Title.mp3"), or from their sound if you add an AcoustID key
-- Missing album art is downloaded from the Cover Art Archive. Artist pages get a photo, band facts and a short bio from Wikipedia.
+- Missing album art is downloaded from the Cover Art Archive. If that has none, it comes from Deezer, Apple Music or YouTube Music, and missing genres are filled in the same way. Artist pages get a photo, band facts and a short bio from Wikipedia. When Wikipedia has no photo, it comes from Deezer or YouTube Music, but only after confirming that artist really has one of your albums.
 - Featured artists are credited properly: "Get Lucky" stays under Daft Punk and shows "feat. Pharrell Williams & Nile Rodgers"
 - **Your music files are never modified.** Results are stored in the database and survive re-scans.
-- Wrong match? Open the album's **⋯** menu (admins) to pick the right release, look it up again, or keep your own file tags.
+- Wrong match? Open the album's **⋯** menu (admins) to search all sources and pick the right release, or paste a link from MusicBrainz, Deezer, Apple Music or YouTube Music. You can also look it up again or keep your own file tags.
 
 **Podcasts**
 - Search the Apple Podcasts directory, or paste any RSS feed URL
@@ -100,6 +100,7 @@ All configuration is done with environment variables.
 | `SESSION_DAYS` | `90` | How long a login lasts |
 | `METADATA_LOOKUP` | `true` | Look up album/artist info online |
 | `FETCH_COVERS` | `missing` | Online album art: `missing` (only when you have none), `always` (prefer official art), `never` |
+| `METADATA_SOURCES` | `musicbrainz,deezer,itunes,youtube` | Info sources, tried in this order. Remove any you don't want. YouTube Music uses the unofficial [ytmusicapi](https://github.com/sigma67/ytmusicapi) library and can break if YouTube changes its site; the others are official public APIs. None of them need an account or key. |
 | `ARTIST_INFO` | `true` | Artist photos and bios from Wikidata/Wikipedia |
 | `WIKI_LANG` | `en` | Wikipedia language for artist bios |
 | `ACOUSTID_API_KEY` | – | Optional: identifies untagged songs by their sound. Get a free key at [acoustid.org](https://acoustid.org/new-application). The Docker image already includes `fpcalc`. |
@@ -151,6 +152,7 @@ app/
   main.py       API routes, streaming, transcoding
   scanner.py    library scanner (mutagen)
   metadata.py   MusicBrainz / Cover Art Archive / Wikipedia / AcoustID lookups
+  sources.py    Deezer, Apple Music and YouTube Music lookups
   podcasts.py   RSS feeds, directory search, downloads
   auth.py       passwords (PBKDF2) and sessions
   db.py         SQLite schema

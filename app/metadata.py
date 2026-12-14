@@ -24,7 +24,7 @@ from urllib.parse import quote
 
 import httpx
 
-from . import config, db, scanner
+from . import config, db, scanner, sources
 
 log = logging.getLogger("waveshelf.metadata")
 
@@ -43,7 +43,8 @@ _client_lock = threading.Lock()
 _rate_lock = threading.Lock()
 _last_call: dict[str, float] = {}
 # MusicBrainz allows ~1 request/second per IP; leave headroom for network jitter.
-_RATE = {"musicbrainz.org": 1.3, "api.acoustid.org": 0.34}
+_RATE = {"musicbrainz.org": 1.3, "api.acoustid.org": 0.34, "api.deezer.com": 0.15,
+         "itunes.apple.com": 3.1, "music.youtube.com": 1.0}
 _cooldown: dict[str, float] = {}  # host -> monotonic time before which we shouldn't call it
 _wake = threading.Event()
 _run_lock = threading.Lock()
@@ -186,6 +187,8 @@ def search_releases(title: str, artist: str | None, limit=15) -> list:
 
 
 def fetch_release(release_id: str):
+    if sources.source_of(release_id) != "musicbrainz":
+        return sources.get_album(release_id)
     rel = mb(f"/release/{release_id}", inc="recordings+artist-credits+release-groups+labels+genres")
     if rel and not rel.get("genres") and rel.get("release-group", {}).get("id"):
         rg = mb(f"/release-group/{rel['release-group']['id']}", inc="genres") or {}
@@ -203,7 +206,9 @@ def score_release(rel: dict, title: str, artist: str, n_tracks: int, year) -> fl
     else:
         a = artist_sim(artist, rel.get("artist-credit"))
     tc = rel.get("track-count") or sum(m.get("track-count", 0) for m in rel.get("media", [])) or 0
-    if tc == n_tracks:
+    if not tc:
+        c = 0.75  # unknown until the full album is fetched; the track check decides
+    elif tc == n_tracks:
         c = 1.0
     elif tc and n_tracks < tc and n_tracks >= tc * 0.5:
         c = 0.8  # partial album
@@ -376,7 +381,8 @@ def _cleanup(conn):
                  "AND id NOT IN (SELECT artist_id FROM albums)")
 
 
-def fetch_cover(album_id: int, release_id: str, group_id: str | None, force=False):
+def fetch_cover(album_id: int, rel: dict, force=False):
+    """Download artwork for a matched album (when it has none, or when asked to replace it)."""
     if config.FETCH_COVERS == "never":
         return
     with db.session() as conn:
@@ -388,8 +394,13 @@ def fetch_cover(album_id: int, release_id: str, group_id: str | None, force=Fals
     if has and not (force and replace_ok) and not (config.FETCH_COVERS == "always" and row["cover_source"] != "online"):
         return
     data = None
-    for url in (f"https://coverartarchive.org/release/{release_id}/front-500",
-                f"https://coverartarchive.org/release-group/{group_id}/front-500" if group_id else None):
+    group_id = (rel.get("release-group") or {}).get("id")
+    if sources.source_of(rel["id"]) == "musicbrainz":
+        urls = [f"https://coverartarchive.org/release/{rel['id']}/front-500",
+                f"https://coverartarchive.org/release-group/{group_id}/front-500" if group_id else None]
+    else:
+        urls = [rel.get("_cover_url")]
+    for url in urls:
         if not url:
             continue
         try:
@@ -404,6 +415,46 @@ def fetch_cover(album_id: int, release_id: str, group_id: str | None, force=Fals
         path = scanner._save_cover(album_id, data)
         with db.session() as conn:
             conn.execute("UPDATE albums SET cover_path=?, cover_source='online' WHERE id=?", (path, album_id))
+
+
+def _best_from_other_sources(title: str, artist: str, exclude: str) -> dict | None:
+    """Find the same album on Deezer / Apple Music / YouTube Music (strict title + artist match)."""
+    for src in sources.enabled():
+        if src in ("musicbrainz", exclude):
+            continue
+        try:
+            for cand in sources.SEARCH_ALBUMS[src](title, artist)[:5]:
+                if sim(cand.get("title"), title) >= 0.9 and artist_sim(artist, cand.get("artist-credit")) >= 0.85:
+                    return cand
+        except (Offline, Throttled):
+            raise
+        except Exception as exc:
+            log.info("%s search failed: %s", src, exc)
+    return None
+
+
+def fill_gaps(album_id: int):
+    """After a match: if there's still no artwork or genre, borrow them from another source."""
+    with db.session() as conn:
+        al = conn.execute("SELECT al.title, al.genre, al.cover_path, al.mb_release_id, a.name AS artist FROM albums al "
+                          "JOIN artists a ON a.id=al.artist_id WHERE al.id=?", (album_id,)).fetchone()
+    if not al:
+        return
+    need_cover = config.FETCH_COVERS != "never" and not (al["cover_path"] and os.path.exists(al["cover_path"]))
+    if not (need_cover or not al["genre"]):
+        return
+    cand = _best_from_other_sources(al["title"], al["artist"], sources.source_of(al["mb_release_id"]))
+    if not cand:
+        return
+    if need_cover and cand.get("_cover_url"):
+        fetch_cover(album_id, {"id": cand["id"], "_cover_url": cand["_cover_url"]})
+    if not al["genre"] and not cand["id"].startswith("ytm:"):  # YouTube Music has no genres
+        full = sources.get_album(cand["id"])
+        genre = _genre((full or {}).get("genres"))
+        if genre:
+            with db.session() as conn:
+                conn.execute("UPDATE albums SET genre=? WHERE id=?", (genre, album_id))
+                conn.execute("UPDATE tracks SET genre=? WHERE album_id=? AND genre IS NULL", (genre, album_id))
 
 
 # ------------------------------------------------------------------ album lookup
@@ -435,8 +486,23 @@ def apply_release(album_id: int, rel: dict, tracks: list, score: float, state="m
                 conn.execute("UPDATE tracks SET mb_status='unmatched' WHERE id=?", (t["id"],))
         _repoint_keys(conn, raw_names, album_id)
         _cleanup(conn)
-    fetch_cover(album_id, rel["id"], (rel.get("release-group") or {}).get("id"), force=force_cover)
+    fetch_cover(album_id, rel, force=force_cover)
+    process_gaps(album_id)
     return album_id
+
+
+def _pick_release(candidates: list, tracks: list, title, artist, year):
+    """Best search hit whose track list really matches the files; (release, score) or (None, 0)."""
+    scored = sorted(((score_release(c, title, artist, len(tracks), year), c) for c in candidates), key=lambda x: -x[0])
+    for sc, cand in scored[:3]:
+        if sc < 0.72 or sim(cand.get("title"), title) < 0.6:
+            break
+        full = fetch_release(cand["id"])
+        if not full:
+            continue
+        if len(map_tracks(tracks, full)) >= max(1, math.ceil(len(tracks) * 0.6)):
+            return full, sc
+    return None, 0.0
 
 
 def process_album(album_id: int) -> str:
@@ -457,18 +523,17 @@ def process_album(album_id: int) -> str:
         from_folder = all(t["album_from_folder"] for t in tracks)
         year = _most_common(t["tag_year"] for t in tracks)
         if not (from_folder and _is_unknown(artist)):
-            candidates = search_releases(title, artist)
-            scored = sorted(((score_release(c, title, artist, len(tracks), year), c) for c in candidates),
-                            key=lambda x: -x[0])
-            for sc, cand in scored[:3]:
-                if sc < 0.72 or sim(cand.get("title"), title) < 0.6:
-                    break
-                full = fetch_release(cand["id"])
-                if not full:
+            for src in sources.enabled():
+                try:
+                    found = (search_releases(title, artist) if src == "musicbrainz"
+                             else sources.SEARCH_ALBUMS[src](title, None if _is_unknown(artist) else artist))
+                except (Offline, Throttled):
+                    raise
+                except Exception as exc:
+                    log.info("%s search failed for %s: %s", src, title, exc)
                     continue
-                mapped = map_tracks(tracks, full)
-                if len(mapped) >= max(1, math.ceil(len(tracks) * 0.6)):
-                    rel, score = full, sc
+                rel, score = _pick_release(found, tracks, title, artist, year)
+                if rel:
                     break
     if rel is None:
         with db.session() as conn:
@@ -529,6 +594,36 @@ def acoustid_recording(path: str, duration) -> str | None:
     return None
 
 
+def _song_from_other_sources(title, artist, duration):
+    for src in sources.enabled():
+        if src == "musicbrainz":
+            continue
+        try:
+            hits = sources.SEARCH_TRACKS[src](title, artist)
+        except (Offline, Throttled):
+            raise
+        except Exception as exc:
+            log.info("%s song search failed: %s", src, exc)
+            continue
+        best, best_s = None, 0.0
+        for h in hits:
+            s = (0.5 * sim(title, h["title"]) + 0.35 * max(sim(artist, h["artist"]), sim(artist, (h["artist"] or "").split(",")[0]))
+                 + 0.15 * dur_score(duration, h.get("length")))
+            if s > best_s:
+                best, best_s = h, s
+        if not best or best_s < 0.8:
+            continue
+        rel = fetch_release(best["album_id"])
+        if not rel:
+            continue
+        tracks = release_tracks(rel)
+        rt = next((x for x in tracks if x["rec"] == best["id"]), None) or max(
+            tracks, key=lambda x: sim(x["title"], best["title"]), default=None)
+        if rt and sim(rt["title"], title) >= 0.7:
+            return rel, rt
+    return None, None
+
+
 def process_track(track_id: int) -> str:
     with db.session() as conn:
         row = conn.execute("SELECT * FROM tracks WHERE id=?", (track_id,)).fetchone()
@@ -539,7 +634,7 @@ def process_track(track_id: int) -> str:
     status["current"] = f"{artist or '?'} – {title}"
     rec_id = t["tag_mb_track_id"] or acoustid_recording(t["path"], t["duration"])
     rec = None
-    if not rec_id and artist:
+    if not rec_id and artist and "musicbrainz" in sources.enabled():
         res = mb("/recording", query=f"recording:{lucene(title)} AND artist:{lucene(artist)}", limit=10) or {}
         best, best_s = None, 0.0
         for r in res.get("recordings", []):
@@ -558,6 +653,8 @@ def process_track(track_id: int) -> str:
         tracks = release_tracks(rel)
         rt = next((x for x in tracks if x["rec"] == rec["id"]), None) or max(
             tracks, key=lambda x: sim(x["title"], rec.get("title")), default=None)
+    if not rt and artist:
+        rel, rt = _song_from_other_sources(title, artist, t["duration"])
     if not rel or not rt:
         with db.session() as conn:
             conn.execute("UPDATE tracks SET mb_status='not_found' WHERE id=?", (track_id,))
@@ -575,7 +672,8 @@ def process_track(track_id: int) -> str:
         _write_track(conn, track_id, album_id, rt, rel)
         _repoint_keys(conn, {t["tag_artist"]}, album_id)
         _cleanup(conn)
-    fetch_cover(album_id, rel["id"], (rel.get("release-group") or {}).get("id"))
+    fetch_cover(album_id, rel)
+    process_gaps(album_id)
     return "matched"
 
 
@@ -589,52 +687,87 @@ def _wikidata_id(relations) -> str | None:
     return None
 
 
+def _save_artist_image(artist_id: int, url: str, params=None) -> str | None:
+    img = http_get(url, params, raw=True)
+    if not img:
+        return None
+    path = os.path.join(config.COVER_DIR, f"artist_{artist_id}.jpg")
+    with open(path, "wb") as fh:
+        fh.write(img)
+    return path
+
+
 def process_artist(artist_id: int) -> str:
+    """Band facts from MusicBrainz, photo + bio from Wikipedia; photo fallbacks from Deezer / YouTube Music."""
     with db.session() as conn:
-        a = conn.execute("SELECT id, name, mbid FROM artists WHERE id=?", (artist_id,)).fetchone()
-    if not a or not a["mbid"] or a["mbid"] == VARIOUS_MBID:
+        a = conn.execute("SELECT id, name, mbid, image_path FROM artists WHERE id=?", (artist_id,)).fetchone()
+        titles = [r[0] for r in conn.execute(
+            "SELECT DISTINCT al.title FROM albums al WHERE al.artist_id=? UNION "
+            "SELECT DISTINCT al.title FROM tracks t JOIN albums al ON al.id=t.album_id WHERE t.artist_id=? LIMIT 20",
+            (artist_id, artist_id))]
+    if not a or _is_unknown(a["name"]) or a["mbid"] == VARIOUS_MBID:
         with db.session() as conn:
             conn.execute("UPDATE artists SET info_status='skipped', info_checked=? WHERE id=?", (int(time.time()), artist_id))
         return "skipped"
     status["current"] = a["name"]
-    data = mb(f"/artist/{a['mbid']}", inc="url-rels+genres") or {}
-    life = data.get("life-span") or {}
-    genres = sorted(data.get("genres") or [], key=lambda g: -(g.get("count") or 0))
-    info = {
-        "sort_name": data.get("sort-name"),
-        "artist_type": data.get("type"),
-        "area": (data.get("area") or {}).get("name"),
-        "begin_year": year_of(life.get("begin")),
-        "end_year": year_of(life.get("end")) if life.get("ended") else None,
-        "genres": ", ".join(" ".join(w.capitalize() for w in g["name"].split()) for g in genres[:3]) or None,
-    }
+    info = dict.fromkeys(("sort_name", "artist_type", "area", "begin_year", "end_year", "genres"))
     bio = bio_url = image_path = None
-    qid = _wikidata_id(data.get("relations"))
-    if qid and config.ARTIST_INFO:
-        try:
-            ent = (http_get(f"https://www.wikidata.org/wiki/Special:EntityData/{qid}.json") or {}).get("entities", {})
-            ent = next(iter(ent.values()), {})
-            claims = ent.get("claims", {}).get("P18") or []
-            image = claims[0]["mainsnak"]["datavalue"]["value"] if claims else None
-            wiki_title = (ent.get("sitelinks", {}).get(f"{config.WIKI_LANG}wiki") or {}).get("title")
-            if wiki_title:
-                summ = http_get(f"https://{config.WIKI_LANG}.wikipedia.org/api/rest_v1/page/summary/{quote(wiki_title, safe='')}") or {}
-                bio = (summ.get("extract") or "").strip() or None
-                bio_url = (summ.get("content_urls") or {}).get("desktop", {}).get("page")
-            if image:
-                img = http_get(f"https://commons.wikimedia.org/wiki/Special:FilePath/{quote(image)}", {"width": 600}, raw=True)
-                if img:
-                    image_path = os.path.join(config.COVER_DIR, f"artist_{artist_id}.jpg")
-                    with open(image_path, "wb") as fh:
-                        fh.write(img)
-        except (Offline, Throttled):
-            raise
-        except Exception as exc:
-            log.info("Artist info lookup partly failed for %s: %s", a["name"], exc)
+
+    if a["mbid"] and "musicbrainz" in sources.enabled():
+        data = mb(f"/artist/{a['mbid']}", inc="url-rels+genres") or {}
+        life = data.get("life-span") or {}
+        genres = sorted(data.get("genres") or [], key=lambda g: -(g.get("count") or 0))
+        info.update({
+            "sort_name": data.get("sort-name"),
+            "artist_type": data.get("type"),
+            "area": (data.get("area") or {}).get("name"),
+            "begin_year": year_of(life.get("begin")),
+            "end_year": year_of(life.get("end")) if life.get("ended") else None,
+            "genres": ", ".join(" ".join(w.capitalize() for w in g["name"].split()) for g in genres[:3]) or None,
+        })
+        qid = _wikidata_id(data.get("relations"))
+        if qid and config.ARTIST_INFO:
+            try:
+                ent = (http_get(f"https://www.wikidata.org/wiki/Special:EntityData/{qid}.json") or {}).get("entities", {})
+                ent = next(iter(ent.values()), {})
+                claims = ent.get("claims", {}).get("P18") or []
+                image = claims[0]["mainsnak"]["datavalue"]["value"] if claims else None
+                wiki_title = (ent.get("sitelinks", {}).get(f"{config.WIKI_LANG}wiki") or {}).get("title")
+                if wiki_title:
+                    summ = http_get(f"https://{config.WIKI_LANG}.wikipedia.org/api/rest_v1/page/summary/{quote(wiki_title, safe='')}") or {}
+                    bio = (summ.get("extract") or "").strip() or None
+                    bio_url = (summ.get("content_urls") or {}).get("desktop", {}).get("page")
+                if image:
+                    image_path = _save_artist_image(artist_id, f"https://commons.wikimedia.org/wiki/Special:FilePath/{quote(image)}",
+                                                    {"width": 600})
+            except (Offline, Throttled):
+                raise
+            except Exception as exc:
+                log.info("Artist info lookup partly failed for %s: %s", a["name"], exc)
+
+    has_image = image_path or (a["image_path"] and os.path.exists(a["image_path"]))
+    if not has_image and config.ARTIST_INFO:
+        for src in ("deezer", "youtube"):
+            if src not in sources.enabled():
+                continue
+            try:
+                found = sources.ARTISTS[src](a["name"], titles)
+                if found and found.get("image"):
+                    image_path = _save_artist_image(artist_id, found["image"])
+                    if not bio and found.get("bio"):
+                        bio = found["bio"][:1200]
+                    if image_path:
+                        break
+            except (Offline, Throttled):
+                raise
+            except Exception as exc:
+                log.info("%s artist lookup failed for %s: %s", src, a["name"], exc)
+
     with db.session() as conn:
-        conn.execute("UPDATE artists SET sort_name=COALESCE(?, sort_name), artist_type=?, area=?, begin_year=?, end_year=?,"
-                     " genres=?, bio=COALESCE(?, bio), bio_url=COALESCE(?, bio_url), image_path=COALESCE(?, image_path),"
-                     " info_status='done', info_checked=? WHERE id=?",
+        conn.execute("UPDATE artists SET sort_name=COALESCE(?, sort_name), artist_type=COALESCE(?, artist_type),"
+                     " area=COALESCE(?, area), begin_year=COALESCE(?, begin_year), end_year=COALESCE(?, end_year),"
+                     " genres=COALESCE(?, genres), bio=COALESCE(?, bio), bio_url=COALESCE(?, bio_url),"
+                     " image_path=COALESCE(?, image_path), info_status='done', info_checked=? WHERE id=?",
                      (info["sort_name"], info["artist_type"], info["area"], info["begin_year"], info["end_year"],
                       info["genres"], bio, bio_url, image_path, int(time.time()), artist_id))
     return "done"
@@ -647,9 +780,22 @@ def _next(conn, kind):
     elif kind == "track":
         r = conn.execute("SELECT t.id FROM tracks t JOIN albums al ON al.id=t.album_id WHERE t.mb_recording_id IS NULL "
                          "AND t.mb_status IS NULL AND al.mb_status='not_found' ORDER BY t.added_at DESC LIMIT 1").fetchone()
+    elif kind == "gaps":
+        r = conn.execute("SELECT id FROM albums WHERE mb_status IN ('matched','manual') AND gaps_checked IS NULL "
+                         "AND (cover_path IS NULL OR genre IS NULL) LIMIT 1").fetchone()
     else:
-        r = conn.execute("SELECT id FROM artists WHERE mbid IS NOT NULL AND info_status IS NULL LIMIT 1").fetchone()
+        r = conn.execute("SELECT id FROM artists WHERE info_status IS NULL AND name NOT IN ('Unknown Artist','Various Artists') "
+                         "AND (id IN (SELECT artist_id FROM albums) OR id IN (SELECT artist_id FROM tracks)) LIMIT 1").fetchone()
     return r["id"] if r else None
+
+
+def process_gaps(album_id: int) -> str:
+    try:
+        fill_gaps(album_id)
+    finally:
+        with db.session() as conn:
+            conn.execute("UPDATE albums SET gaps_checked=? WHERE id=?", (int(time.time()), album_id))
+    return "done"
 
 
 def _mark_error(kind, item_id, exc):
@@ -660,6 +806,8 @@ def _mark_error(kind, item_id, exc):
             conn.execute("UPDATE albums SET mb_status='error', mb_checked=? WHERE id=?", (int(time.time()), item_id))
         elif kind == "track":
             conn.execute("UPDATE tracks SET mb_status='error' WHERE id=?", (item_id,))
+        elif kind == "gaps":
+            conn.execute("UPDATE albums SET gaps_checked=? WHERE id=?", (int(time.time()), item_id))
         else:
             conn.execute("UPDATE artists SET info_status='error', info_checked=? WHERE id=?", (int(time.time()), item_id))
 
@@ -674,6 +822,14 @@ def run_once(retry_failed=False):
             cutoff = 0 if retry_failed else int(time.time()) - RETRY_AFTER_DAYS * 86400
             conn.execute("UPDATE albums SET mb_status=NULL WHERE mb_status IN ('not_found','error') AND COALESCE(mb_checked,0)<=?",
                          (cutoff,))
+            # New sources switched on: give everything they could help with another look.
+            signature = ",".join(sources.enabled())
+            if db.get_meta(conn, "lookup_sources") != signature:
+                conn.execute("UPDATE albums SET mb_status=NULL WHERE mb_status='not_found'")
+                conn.execute("UPDATE albums SET gaps_checked=NULL")
+                conn.execute("UPDATE tracks SET mb_status=NULL WHERE mb_status='not_found'")
+                conn.execute("UPDATE artists SET info_status=NULL WHERE image_path IS NULL AND info_status IN ('done','skipped')")
+                db.set_meta(conn, "lookup_sources", signature)
             # Errors are usually temporary (network hiccups), so they're retried on every run.
             conn.execute("UPDATE albums SET mb_status=NULL WHERE mb_status='error'")
             conn.execute("UPDATE tracks SET mb_status=NULL WHERE mb_status='error'")
@@ -681,6 +837,7 @@ def run_once(retry_failed=False):
             if retry_failed:
                 conn.execute("UPDATE tracks SET mb_status=NULL WHERE mb_status='not_found'")
         for kind, fn, phase in (("album", process_album, "Matching albums"), ("track", process_track, "Identifying loose songs"),
+                                ("gaps", process_gaps, "Finding missing artwork & genres"),
                                 ("artist", process_artist, "Fetching artist photos & bios")):
             if kind == "artist" and not config.ARTIST_INFO:
                 continue
@@ -740,28 +897,54 @@ def start():
 
 
 # ------------------------------------------------------------------ manual fixes (admin)
+_LINKS = [
+    (re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), ""),
+    (re.compile(r"deezer\.com/(?:[a-z]{2}/)?album/(\d+)"), "deezer:"),
+    (re.compile(r"(?:music|itunes)\.apple\.com/.*?/(?:album/[^/?]+/)?(\d{6,})"), "itunes:"),
+    (re.compile(r"music\.youtube\.com/browse/(MPREb_[\w-]+)"), "ytm:"),
+]
+
+
+def _summarize(r: dict, source: str) -> dict:
+    rg = r.get("release-group") or {}
+    cover = r.get("_cover_url") or (f"https://coverartarchive.org/release/{r['id']}/front-250" if source == "musicbrainz" else None)
+    return {"id": r["id"], "source": sources.SOURCE_NAMES[source], "title": r.get("title"),
+            "artist": credit_name(r.get("artist-credit")), "date": r.get("date"), "country": r.get("country"),
+            "track_count": r.get("track-count") or sum(m.get("track-count", 0) or len(m.get("tracks") or []) for m in r.get("media", [])),
+            "format": ", ".join(sorted({m.get("format") for m in r.get("media", []) if m.get("format")})),
+            "type": rg.get("primary-type"), "status": r.get("status") if source == "musicbrainz" else None,
+            "score": r.get("score"), "cover": cover}
+
+
 def candidates(album_id: int, query: str | None = None, artist: str | None = None) -> list:
+    """Search results from every enabled source for the "Fix album info" dialog (or the release a pasted link points to)."""
     with db.session() as conn:
         al, tracks = _album_rows(conn, album_id)
     if not al:
         return []
-    if query and re.fullmatch(r".*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}).*", query.strip()):
-        rid = re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", query).group(0)
-        rel = mb(f"/release/{rid}", inc="artist-credits+release-groups+media")
-        results = [rel] if rel else []
-    else:
-        title = query or _most_common(t["tag_album"] for t in tracks) or al["title"]
-        artist = artist if artist is not None else (_most_common(t["tag_albumartist"] or t["tag_artist"] for t in tracks)
-                                                    or al["artist_name"])
-        results = search_releases(title, None if query and not artist else artist, limit=20)
+    q = (query or "").strip()
+    for pattern, prefix in _LINKS:
+        m = pattern.search(q)
+        if m:
+            rid = prefix + m.group(m.lastindex or 0)
+            rel = fetch_release(rid)
+            return [_summarize(rel, sources.source_of(rid))] if rel else []
+    title = q or _most_common(t["tag_album"] for t in tracks) or al["title"]
+    if artist is None:
+        artist = _most_common(t["tag_albumartist"] or t["tag_artist"] for t in tracks) or al["artist_name"]
+    artist = None if not artist or _is_unknown(artist) else artist
     out = []
-    for r in results:
-        rg = r.get("release-group") or {}
-        out.append({"id": r["id"], "title": r.get("title"), "artist": credit_name(r.get("artist-credit")),
-                    "date": r.get("date"), "country": r.get("country"),
-                    "track_count": r.get("track-count") or sum(m.get("track-count", 0) for m in r.get("media", [])),
-                    "format": ", ".join(sorted({m.get("format") for m in r.get("media", []) if m.get("format")})),
-                    "type": rg.get("primary-type"), "status": r.get("status"), "score": r.get("score")})
+    for src in sources.enabled():
+        try:
+            found = search_releases(title, artist, limit=12) if src == "musicbrainz" else sources.SEARCH_ALBUMS[src](title, artist)
+        except (Offline, Throttled):
+            if src == "musicbrainz":
+                raise
+            continue
+        except Exception as exc:
+            log.info("%s search failed: %s", src, exc)
+            continue
+        out += [_summarize(r, src) for r in found[:8]]
     return out
 
 
@@ -808,6 +991,10 @@ def summary(conn) -> dict:
         "acoustid_key_set": bool(config.ACOUSTID_API_KEY),
         "fpcalc": bool(FPCALC),
         "albums": counts("SELECT mb_status, COUNT(*) FROM albums GROUP BY mb_status"),
+        "sources": [sources.SOURCE_NAMES[s] for s in sources.enabled()],
+        "matched_by": counts("SELECT CASE WHEN mb_release_id LIKE 'deezer:%' THEN 'Deezer' WHEN mb_release_id LIKE 'itunes:%' "
+                             "THEN 'Apple Music' WHEN mb_release_id LIKE 'ytm:%' THEN 'YouTube Music' ELSE 'MusicBrainz' END, "
+                             "COUNT(*) FROM albums WHERE mb_status IN ('matched','manual') GROUP BY 1"),
         "loose_tracks": counts("SELECT t.mb_status, COUNT(*) FROM tracks t JOIN albums al ON al.id=t.album_id "
                                "WHERE al.mb_status='not_found' AND t.mb_recording_id IS NULL GROUP BY t.mb_status"),
         "artists_with_photos": conn.execute("SELECT COUNT(*) FROM artists WHERE image_path IS NOT NULL").fetchone()[0],

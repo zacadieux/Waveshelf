@@ -39,6 +39,9 @@ FETCH_COVERS = (os.environ.get("FETCH_COVERS") or "missing").strip().lower()
 # Artist photos + short bios from Wikidata/Wikipedia.
 ARTIST_INFO = _bool(os.environ.get("ARTIST_INFO"), True)
 WIKI_LANG = (os.environ.get("WIKI_LANG") or "en").strip()
+# Where album/artist info comes from, in order of preference. MusicBrainz is tried first; the others fill in
+# albums it doesn't know, plus missing artwork, genres and artist photos. YouTube Music uses an unofficial API.
+METADATA_SOURCES = _list(os.environ.get("METADATA_SOURCES") or "musicbrainz,deezer,itunes,youtube")
 # Optional: identify untagged files by their sound (free key from https://acoustid.org/new-application).
 ACOUSTID_API_KEY = (os.environ.get("ACOUSTID_API_KEY") or "").strip()
 
