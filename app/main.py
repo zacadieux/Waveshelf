@@ -1024,6 +1024,8 @@ def _online(fn):
         raise HTTPException(502, f"The server couldn't reach the online music service: {exc}")
     except metadata.Throttled as exc:
         raise HTTPException(503, f"{exc}. Wait a minute and try again.")
+    except metadata.SourceBusy as exc:
+        raise HTTPException(503, f"{exc}. Try again in a few minutes.")
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 

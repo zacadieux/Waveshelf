@@ -218,13 +218,22 @@ def _yt_thumb(thumbs):
 
 
 def _yt_call(fn, *args, **kwargs):
-    from .metadata import Offline
+    from . import ratelimit
+    from .metadata import Offline, _throttle
+    _throttle("music.youtube.com")  # same pacing as every other source (raises SourceBusy while it rests)
     try:
-        return fn(*args, **kwargs)
+        result = fn(*args, **kwargs)
+        ratelimit.ok("music.youtube.com")
+        return result
     except Exception as exc:  # ytmusicapi raises plain exceptions for network trouble too
         if "Connection" in type(exc).__name__ or "Timeout" in type(exc).__name__:
             raise Offline(str(exc))
-        log.info("YouTube Music lookup failed: %s", exc)
+        text = str(exc)
+        if any(code in text for code in ("429", "403", "Too Many", "unusual traffic")):
+            rest = ratelimit.slowed_down("music.youtube.com", None, text[:80])
+            log.info("YouTube Music asked us to slow down; resting it for %s", ratelimit.fmt_wait(rest))
+        else:
+            log.info("YouTube Music lookup failed: %s", exc)
         return None
 
 

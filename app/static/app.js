@@ -1225,6 +1225,7 @@ async function metadataPanel() {
       ${st.last_error ? `<br><span class="error">${esc(st.last_error)}</span>` : ''}
       ${via ? `<br>Matched through ${esc(via)}.` : ''}
       <br>Song recognition for untagged files (AcoustID): ${m.acoustid ? 'on' : m.acoustid_key_set ? 'key set, but <code>fpcalc</code> is missing' : 'off — set ACOUSTID_API_KEY to enable'}.</p>
+    ${paceTable(m)}
     <div class="form-row"><button class="btn primary" id="md-run" ${m.enabled ? '' : 'disabled'}>Look up new music now</button>
       <button class="btn" id="md-retry" ${m.enabled ? '' : 'disabled'}>Retry everything not found</button></div>`;
 }
@@ -1284,6 +1285,19 @@ function wireBackupPanel() {
     catch (e) { toast(e.message, true); }
     $('#backup-panel').innerHTML = await backupPanel(); wireBackupPanel();
   };
+}
+function paceTable(m) {
+  const rows = (m.pace || []).filter(p => p.total);
+  if (!rows.length) return '';
+  const every = s => s >= 1 ? `1 per ${s.toFixed(s % 1 ? 1 : 0)} s` : `${Math.round(1 / s)} per s`;
+  return `<details class="pace"><summary>Online sources: ${rows.filter(p => p.resting_seconds).length ? `${rows.filter(p => p.resting_seconds).length} resting` : 'all fine'}</summary>
+    <p class="muted dup-note">Waveshelf spaces out its requests to every service (at most the rate shown, a little random, and an hourly cap) so it never overloads them.
+      If a service asks it to slow down, that service rests for a while and the others carry on. Pace: <b>${esc(m.pace_setting)}</b> (LOOKUP_PACE = gentle, normal or fast).</p>
+    <div class="pace-list"><div class="pace-row pace-head"><span>Source</span><span>Pace</span><span>Last hour</span><span>Status</span></div>
+    ${rows.map(p => `<div class="pace-row"><span>${esc(p.source)}</span><span class="muted">${every(p.every_seconds)}</span>
+      <span class="muted">${p.last_hour} of ${p.per_hour}</span>
+      <span>${p.resting_seconds ? `<span class="badge">resting ${p.resting_seconds < 90 ? p.resting_seconds + ' s' : Math.round(p.resting_seconds / 60) + ' min'}</span>` : p.last_hour >= p.per_hour ? '<span class="badge">hourly cap</span>' : '<span class="badge green">ok</span>'}
+        ${p.slowdowns ? `<span class="muted pace-note">asked to slow down ${p.slowdowns}×</span>` : ''}</span></div>`).join('')}</div></details>`;
 }
 function wireMetadataPanel() {
   const go = retry => async () => { await api('/admin/metadata/run', { method: 'POST', body: { retry_failed: retry } }); toast('Lookup started'); setTimeout(async () => { $('#md-panel').innerHTML = await metadataPanel(); wireMetadataPanel(); }, 800); };

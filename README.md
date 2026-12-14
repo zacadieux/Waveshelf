@@ -19,6 +19,7 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - Files without tags are identified from their file name ("Artist - Title.mp3"), or from their sound if you add an AcoustID key
 - Missing album art is downloaded from the Cover Art Archive. If that has none, it comes from Deezer, Apple Music or YouTube Music, and missing genres are filled in the same way. Artist pages get a photo, band facts and a short bio from Wikipedia. When Wikipedia has no photo, it comes from Deezer or YouTube Music, but only after confirming that artist really has one of your albums.
 - Featured artists are credited properly: "Get Lucky" stays under Daft Punk and shows "feat. Pharrell Williams & Nile Rodgers"
+- **Polite to every service:** all requests (music info, artwork, artist photos, new releases, podcast searches and feeds) go through one shared pacer. Each service gets a minimum gap between requests with a little random variation, and an hourly cap (MusicBrainz about 1 per second, Apple Music 1 per 3 seconds, YouTube Music 1 per 2 seconds, and so on). If a service answers "slow down", it rests (30 s, then 1, 2, 4… minutes) while the other sources carry on, and items it couldn't check are looked up again later. **Settings → Online music info → Online sources** shows each one's pace and status. `LOOKUP_PACE=gentle` halves the speed
 - **Your music files are never modified.** Results are stored in the database and survive re-scans.
 - Wrong match? Open the album's **⋯** menu (admins) to search all sources and pick the right release, or paste a link from MusicBrainz, Deezer, Apple Music or YouTube Music. You can also look it up again or keep your own file tags.
 
@@ -132,6 +133,7 @@ All configuration is done with environment variables.
 | `NEW_RELEASES` | `true` | Look for new music from the artists in your library |
 | `NEW_RELEASES_HOURS` | `24` | How often to check |
 | `NEW_RELEASE_DAYS` | `120` | Show releases from the last N days |
+| `LOOKUP_PACE` | `normal` | How fast to query online sources: `gentle` (half speed, half the hourly caps), `normal`, or `fast` |
 | `HIDE_DUPLICATES` | `true` | Hide extra copies of the same song (files are never deleted) |
 | `FLAG_FILE` | `/data/flagged-songs.txt` | Text file listing songs flagged for fixing |
 | `BACKUP_DAYS` | `1` | Back up the database every N days (`0` = off) |

@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-from . import config
+from . import config, ratelimit
 
 log = logging.getLogger("waveshelf.podcast_sources")
 UA = {"User-Agent": "Waveshelf/1.2 (self-hosted podcast player; +https://github.com/zacadieux/Waveshelf)"}
@@ -46,7 +46,13 @@ def _cached(key: str, ttl: float, fn):
 
 
 def _get(url, params=None, headers=None, timeout=20) -> httpx.Response:
+    host = httpx.URL(url).host
+    ratelimit.acquire(host, max_wait=15)  # shares Apple's/YouTube's pace with the music lookups
     r = httpx.get(url, params=params, headers={**UA, **(headers or {})}, timeout=timeout, follow_redirects=True)
+    if ratelimit.is_slow_down(host, r.status_code):
+        ratelimit.slowed_down(host, None, f"HTTP {r.status_code}")
+    else:
+        ratelimit.ok(host)
     r.raise_for_status()
     return r
 
@@ -238,6 +244,7 @@ def _youtube_page_info(url: str) -> dict:
 
 def _ytdlp(opts: dict):
     import yt_dlp
+    ratelimit.acquire("www.youtube.com", max_wait=60)
     base = {"quiet": True, "no_warnings": True, "noprogress": True, "socket_timeout": 30}
     if config.YOUTUBE_COOKIES and os.path.exists(config.YOUTUBE_COOKIES):
         base["cookiefile"] = config.YOUTUBE_COOKIES

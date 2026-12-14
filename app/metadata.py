@@ -24,7 +24,7 @@ from urllib.parse import quote
 
 import httpx
 
-from . import cleanup, config, db, filenames, scanner, sources
+from . import cleanup, config, db, filenames, ratelimit, scanner, sources
 
 log = logging.getLogger("waveshelf.metadata")
 
@@ -41,14 +41,10 @@ status = {"running": False, "phase": "", "current": "", "processed": 0, "matched
 
 _client = None
 _client_lock = threading.Lock()
-_rate_lock = threading.Lock()
-_last_call: dict[str, float] = {}
-# MusicBrainz allows ~1 request/second per IP; leave headroom for network jitter.
-_RATE = {"musicbrainz.org": 1.3, "api.acoustid.org": 0.34, "api.deezer.com": 0.15,
-         "itunes.apple.com": 3.1, "music.youtube.com": 1.0}
-_cooldown: dict[str, float] = {}  # host -> monotonic time before which we shouldn't call it
 _wake = threading.Event()
 _run_lock = threading.Lock()
+PRIMARY = "musicbrainz.org"  # the main source: worth waiting for; other sources are skipped while busy
+_skips = threading.local()   # set when a busy source was skipped while looking up the current item
 
 
 class Offline(Exception):
@@ -68,27 +64,34 @@ def client() -> httpx.Client:
         return _client
 
 
+class SourceBusy(Exception):
+    """A fallback source is resting or at its hourly cap: the caller moves on to the next source."""
+
+
 def _throttle(host: str):
-    gap = _RATE.get(host, 0.2)
-    with _rate_lock:
-        wait = max(_last_call.get(host, 0) + gap, _cooldown.get(host, 0)) - time.monotonic()
-        if wait > 0:
-            time.sleep(wait)
-        _last_call[host] = time.monotonic()
-
-
-def _retry_after(r: httpx.Response, attempt: int) -> float:
+    """Wait for this source's next free slot (see ratelimit.py). The main source (MusicBrainz) is waited for
+    up to 90 s; other sources raise SourceBusy after 20 s so the next source is tried instead."""
+    primary = ratelimit._key(host) == PRIMARY
     try:
-        wait = float(r.headers.get("retry-after", "") or 0)
+        ratelimit.acquire(host, max_wait=90 if primary else 20)
+    except ratelimit.Busy as exc:
+        if primary:
+            raise Throttled(str(exc))
+        _skips.count = getattr(_skips, "count", 0) + 1
+        raise SourceBusy(str(exc))
+
+
+def _retry_after(r: httpx.Response) -> float | None:
+    try:
+        return float(r.headers.get("retry-after", "") or 0) or None
     except ValueError:
-        wait = 0
-    return min(max(wait, 3 * 2 ** attempt), 60)  # 3, 6, 12, 24, 48 s, or what the server asks for
+        return None
 
 
 def http_get(url: str, params=None, *, raw=False):
     host = httpx.URL(url).host
     last = ""
-    for attempt in range(5):
+    for attempt in range(3):
         _throttle(host)
         try:
             r = client().get(url, params=params)
@@ -98,18 +101,23 @@ def http_get(url: str, params=None, *, raw=False):
             last = str(exc)
             time.sleep(3 * (attempt + 1))
             continue
-        if r.status_code in (429, 502, 503, 504):
-            wait = _retry_after(r, attempt)
+        if ratelimit.is_slow_down(host, r.status_code):
             last = f"HTTP {r.status_code}: " + " ".join(r.text.split())[:160]
-            log.info("%s asked us to slow down (%s); waiting %.0fs", host, last, wait)
-            with _rate_lock:
-                _cooldown[host] = time.monotonic() + wait
+            rest = ratelimit.slowed_down(host, _retry_after(r), f"HTTP {r.status_code}")
+            log.info("%s asked us to slow down (%s); resting it for %s", host, last, ratelimit.fmt_wait(rest))
+            continue  # the next _throttle waits (main source) or moves on to another source
+        if r.status_code >= 500:
+            last = f"HTTP {r.status_code}"
+            time.sleep(3 * (attempt + 1))
             continue
+        ratelimit.ok(host)
         if r.status_code == 404:
             return None
         r.raise_for_status()
         return r.content if raw else r.json()
-    raise Throttled(f"{host} is busy and asked Waveshelf to slow down ({last or 'no details'})")
+    if ratelimit._key(host) == PRIMARY:
+        raise Throttled(f"{host} is busy and asked Waveshelf to slow down ({last or 'no details'})")
+    raise SourceBusy(f"{ratelimit.name_of(host)} isn't answering properly right now ({last or 'no details'})")
 
 
 def mb(path: str, **params):
@@ -906,6 +914,30 @@ def process_gaps(album_id: int) -> str:
     return "done"
 
 
+MAX_DEFERRALS = 3
+
+
+def _defer(kind: str, item_id) -> bool:
+    """Put an item off because a source was busy, at most MAX_DEFERRALS times (so an item doesn't keep
+    coming back, and keep causing requests, while a source is unavailable for days)."""
+    key = f"{kind}:{item_id}"
+    with db.session() as conn:
+        try:
+            counts = json.loads(db.get_meta(conn, "lookup_deferred", "{}") or "{}")
+        except ValueError:
+            counts = {}
+        n = counts.get(key, 0)
+        if n >= MAX_DEFERRALS:
+            counts.pop(key, None)
+            db.set_meta(conn, "lookup_deferred", json.dumps(counts))
+            return False
+        counts[key] = n + 1
+        if len(counts) > 20000:
+            counts = dict(list(counts.items())[-10000:])
+        db.set_meta(conn, "lookup_deferred", json.dumps(counts))
+    return True
+
+
 def _mark_error(kind, item_id, exc):
     status["last_error"] = f"{type(exc).__name__}: {exc}"
     log.warning("Lookup failed for %s %s: %s", kind, item_id, exc)
@@ -962,8 +994,12 @@ def run_once(retry_failed=False):
                     item = _next(conn, kind)
                 if item is None:
                     break
+                _skips.count = 0
                 try:
                     result = fn(item)
+                    if result == "not_found" and kind in ("album", "track") and _skips.count and _defer(kind, item):
+                        # a source was skipped because it was busy: look again on a later run, not "not found"
+                        raise SourceBusy("some online sources were busy; it will be looked up again later")
                 except Offline as exc:
                     status["last_error"] = f"Can't reach the internet ({exc}). Will try again later."
                     return
@@ -1098,6 +1134,7 @@ def summary(conn) -> dict:
     def counts(sql):
         return {r[0] or "pending": r[1] for r in conn.execute(sql)}
     return {
+        "pace": ratelimit.snapshot(), "pace_setting": config.LOOKUP_PACE,
         "enabled": config.METADATA_LOOKUP,
         "acoustid": bool(config.ACOUSTID_API_KEY and FPCALC),
         "acoustid_key_set": bool(config.ACOUSTID_API_KEY),

@@ -10,7 +10,7 @@ import time
 import feedparser
 import httpx
 
-from . import config, db, podcast_sources as ps
+from . import config, db, podcast_sources as ps, ratelimit
 
 log = logging.getLogger("waveshelf.podcasts")
 UA = ps.UA
@@ -42,7 +42,11 @@ def _duration(value) -> float | None:
 
 
 def fetch(url: str):
+    host = httpx.URL(url).host
+    ratelimit.acquire(host, max_wait=120)  # many shows live on the same host (Libsyn, Megaphone…): space them out
     r = httpx.get(url, headers=UA, timeout=30, follow_redirects=True)
+    if ratelimit.is_slow_down(host, r.status_code):
+        ratelimit.slowed_down(host, None, f"HTTP {r.status_code}")
     r.raise_for_status()
     parsed = feedparser.parse(r.content)
     if parsed.bozo and not parsed.entries and not parsed.feed.get("title"):

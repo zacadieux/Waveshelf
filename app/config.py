@@ -60,6 +60,8 @@ NEW_RELEASE_DAYS = max(7, int(os.environ.get("NEW_RELEASE_DAYS", "120")))
 FLAG_FILE = os.environ.get("FLAG_FILE") or os.path.join(DATA_DIR, "flagged-songs.txt")
 # Hide duplicate copies of the same song (files on disk are never touched)
 HIDE_DUPLICATES = _bool(os.environ.get("HIDE_DUPLICATES"), True)
+# How hard to lean on online sources: gentle (half speed), normal, or fast
+LOOKUP_PACE = (os.environ.get("LOOKUP_PACE") or "normal").strip().lower()
 BACKUP_DAYS = float(os.environ.get("BACKUP_DAYS", "1"))   # back up the database this often (0 = never)
 BACKUP_KEEP = max(1, int(os.environ.get("BACKUP_KEEP", "7")))
 YOUTUBE_PODCASTS = _bool(os.environ.get("YOUTUBE_PODCASTS"), True)

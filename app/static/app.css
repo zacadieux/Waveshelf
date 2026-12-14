@@ -478,3 +478,12 @@ body.playing .play-btn.big .i-pause { display: block; }
 .dup-list { max-height: 300px; overflow-y: auto; display: grid; gap: 6px; }
 .dup-row { font-size: 13.5px; padding: 6px 0; border-bottom: 1px solid var(--grain); min-width: 0; }
 .dup-row .muted { font-size: 12.5px; }
+
+/* ---------------------------------------------------------------- online source pace */
+.pace { margin: 6px 0 14px; }
+.pace summary { cursor: pointer; font-weight: 600; font-size: 14.5px; }
+.pace-list { display: grid; gap: 0; }
+.pace-row { display: grid; grid-template-columns: 1.4fr 1fr 1fr 1.5fr; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--grain); font-size: 13.5px; }
+.pace-head { font-size: 12px; color: var(--dust); border-bottom-color: var(--grain); }
+.pace-note { font-size: 12px; margin-left: 6px; }
+@media (max-width: 700px) { .pace-row { grid-template-columns: 1.2fr 1fr 1fr; } .pace-row > :nth-child(2) { display: none; } }
