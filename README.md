@@ -179,6 +179,8 @@ The `android/` folder has a Waveshelf app for Android 8 and newer. It shows your
 
 Signing uses two repository secrets: `WAVESHELF_KEYSTORE` (the keystore, base64-encoded) and `WAVESHELF_KEYSTORE_PASSWORD`. **Keep a backup of the keystore.** Android only installs updates signed with the same key, so if it's lost, everyone has to uninstall and reinstall.
 
+**Building on your own computer** (Linux or macOS): run `./android/build-local.sh`. The first run downloads Java and the Android SDK into `~/.cache/waveshelf-android`, with no admin rights needed. The script finds `waveshelf-release.jks` in the repo, your home folder or Downloads, asks for its password, and writes the signed APK to `android/dist/`. Add `--install` to install it straight onto a phone connected by USB.
+
 Every push that changes `android/` also builds a test APK, which you can download under the workflow run's Artifacts. Test builds are signed with a throwaway key, so uninstall a test build before installing a real release.
 
 ## Credits
