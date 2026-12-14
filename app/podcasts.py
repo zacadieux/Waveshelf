@@ -222,42 +222,91 @@ _EXT = {"audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/mp4": ".m4a", "audio/x
 
 
 def _download(episode_id: int) -> None:
-    with _download_slots:
-        _download_one(episode_id)
+    _download_one(episode_id)
+
+
+_host_locks: dict[str, threading.Lock] = {}
+
+
+def _host_lock(host: str) -> threading.Lock:
+    with _cache_guard:
+        return _host_locks.setdefault(host, threading.Lock())
+
+
+_cache_guard = threading.Lock()
+
+
+def _paced_chunks(response, kbps: int):
+    """Yield the body in chunks, sleeping as needed to stay under kbps (KB/s)."""
+    start, done = time.monotonic(), 0
+    for chunk in response.iter_bytes(1 << 16):
+        yield chunk
+        done += len(chunk)
+        if kbps:
+            ahead = done / (kbps * 1024) - (time.monotonic() - start)
+            if ahead > 0:
+                time.sleep(ahead)
 
 
 def _download_one(episode_id: int) -> None:
+    host = None
+    _holding = False
     try:
         with db.session() as conn:
             ep = conn.execute("SELECT * FROM episodes WHERE id=?", (episode_id,)).fetchone()
             if not ep or ep["download_status"] != "queued" or ep["local_path"]:
                 return  # cancelled while waiting (e.g. replaced by a newer episode), or already there
-            conn.execute("UPDATE episodes SET download_status='downloading' WHERE id=?", (episode_id,))
-        folder = os.path.join(config.PODCAST_DIR, str(ep["podcast_id"]))
-        os.makedirs(folder, exist_ok=True)
-        if ep["audio_url"].startswith("ytdl:"):
-            path = ps.youtube_download(ep["audio_url"][5:], os.path.join(folder, str(episode_id)))
-            mime = "audio/mp4" if path.endswith(".m4a") else "audio/webm"
+        youtube = ep["audio_url"].startswith("ytdl:")
+        host = "www.youtube.com" if youtube else (httpx.URL(ep["audio_url"]).host or "?")
+        with _host_lock(host):  # one download at a time from each host
+            # Polite pace per host (see ratelimit.py); waits while the host is resting after a "slow down"
+            ratelimit.acquire("download:" + host, max_wait=3600)
+            _download_slots.acquire()  # at most 2 transfers at once (waiting for a host doesn't use a slot)
+            _holding = True
             with db.session() as conn:
-                conn.execute("UPDATE episodes SET local_path=?, mime=?, download_status='done' WHERE id=?",
-                             (path, mime, episode_id))
-            return
-        ext = _EXT.get((ep["mime"] or "").split(";")[0]) or os.path.splitext(ep["audio_url"].split("?")[0])[1] or ".mp3"
-        path = os.path.join(folder, f"{episode_id}{ext}")
-        tmp = path + ".part"
-        with httpx.stream("GET", ep["audio_url"], headers=UA, timeout=60, follow_redirects=True) as r:
-            r.raise_for_status()
-            with open(tmp, "wb") as fh:
-                for chunk in r.iter_bytes(1 << 16):
-                    fh.write(chunk)
-        os.replace(tmp, path)
-        with db.session() as conn:
-            conn.execute("UPDATE episodes SET local_path=?, download_status='done' WHERE id=?", (path, episode_id))
+                if (conn.execute("SELECT download_status FROM episodes WHERE id=?", (episode_id,)).fetchone() or [None])[0] != "queued":
+                    return  # cancelled while waiting for its turn
+                conn.execute("UPDATE episodes SET download_status='downloading' WHERE id=?", (episode_id,))
+            folder = os.path.join(config.PODCAST_DIR, str(ep["podcast_id"]))
+            os.makedirs(folder, exist_ok=True)
+            if youtube:
+                path = ps.youtube_download(ep["audio_url"][5:], os.path.join(folder, str(episode_id)),
+                                           kbps=config.PODCAST_DOWNLOAD_KBPS)
+                mime = "audio/mp4" if path.endswith(".m4a") else "audio/webm"
+                with db.session() as conn:
+                    conn.execute("UPDATE episodes SET local_path=?, mime=?, download_status='done' WHERE id=?",
+                                 (path, mime, episode_id))
+                ratelimit.ok("download:" + host)
+                return
+            ext = _EXT.get((ep["mime"] or "").split(";")[0]) or os.path.splitext(ep["audio_url"].split("?")[0])[1] or ".mp3"
+            path = os.path.join(folder, f"{episode_id}{ext}")
+            tmp = path + ".part"
+            with httpx.stream("GET", ep["audio_url"], headers=UA, timeout=60, follow_redirects=True) as r:
+                final_host = r.url.host or host
+                if ratelimit.is_slow_down(final_host, r.status_code) or ratelimit.is_slow_down(host, r.status_code):
+                    rest = ratelimit.slowed_down("download:" + host, None, f"HTTP {r.status_code}")
+                    raise RuntimeError(f"{host} asked to slow down (HTTP {r.status_code}); resting it for "
+                                       f"{ratelimit.fmt_wait(rest)}")
+                r.raise_for_status()
+                with open(tmp, "wb") as fh:
+                    for chunk in _paced_chunks(r, config.PODCAST_DOWNLOAD_KBPS):
+                        fh.write(chunk)
+            os.replace(tmp, path)
+            ratelimit.ok("download:" + host)
+            with db.session() as conn:
+                conn.execute("UPDATE episodes SET local_path=?, download_status='done' WHERE id=?", (path, episode_id))
     except Exception as exc:
         log.warning("Download failed for episode %s: %s", episode_id, exc)
+        if "tmp" in locals() and os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
         with db.session() as conn:
             conn.execute("UPDATE episodes SET download_status='error' WHERE id=?", (episode_id,))
     finally:
+        if _holding:
+            _download_slots.release()
         _downloads.discard(episode_id)
 
 

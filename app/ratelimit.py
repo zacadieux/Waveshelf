@@ -31,6 +31,7 @@ LIMITS = {
     "api.podcastindex.org": (0.5, 1500, "Podcast Index"),
 }
 DEFAULT = (0.25, 3600, None)
+DOWNLOAD = (5.0, 60)  # podcast episode downloads, per host: one every 5 s at most, 60 an hour
 PACES = {"gentle": (2.0, 0.5), "normal": (1.0, 1.0), "fast": (0.6, 1.5)}  # gap x, hourly cap x
 SLOW_DOWN = {429, 503}
 SLOW_DOWN_FORBIDDEN = ("itunes.apple.com", "youtube.com")  # these answer 403 when they want you to back off
@@ -50,6 +51,8 @@ _state: dict[str, dict] = {}
 
 def _key(host: str) -> str:
     host = (host or "").lower()
+    if host.startswith("download:"):
+        return host
     for k in LIMITS:
         if host == k or host.endswith("." + k):
             return k
@@ -58,6 +61,8 @@ def _key(host: str) -> str:
 
 def name_of(host: str) -> str:
     k = _key(host)
+    if k.startswith("download:"):
+        return f"Episode downloads ({k[9:]})"
     return LIMITS.get(k, DEFAULT)[2] or k
 
 
@@ -66,7 +71,7 @@ def fmt_wait(seconds: float) -> str:
 
 
 def _rule(k: str) -> tuple[float, int]:
-    gap, per_hour, _ = LIMITS.get(k, DEFAULT)
+    gap, per_hour = DOWNLOAD if k.startswith("download:") else LIMITS.get(k, DEFAULT)[:2]
     gx, hx = PACES.get(config.LOOKUP_PACE, PACES["normal"])
     return gap * gx, max(30, int(per_hour * hx))
 

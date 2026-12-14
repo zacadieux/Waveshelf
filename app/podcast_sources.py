@@ -330,10 +330,13 @@ def youtube_audio(video_id: str, fresh: bool = False) -> dict:
     return result
 
 
-def youtube_download(video_id: str, dest_without_ext: str) -> str:
-    """Save a video's audio as a file; returns its path."""
-    with _ytdlp({"format": "bestaudio[ext=m4a]/bestaudio/best", "noplaylist": True,
-                 "outtmpl": dest_without_ext + ".%(ext)s"}) as y:
+def youtube_download(video_id: str, dest_without_ext: str, kbps: int = 0) -> str:
+    """Save a video's audio as a file; returns its path. kbps caps the download speed (KB/s)."""
+    opts = {"format": "bestaudio[ext=m4a]/bestaudio/best", "noplaylist": True,
+            "outtmpl": dest_without_ext + ".%(ext)s", "sleep_interval_requests": 1, "retries": 3}
+    if kbps:
+        opts["ratelimit"] = kbps * 1024
+    with _ytdlp(opts) as y:
         info = y.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
         return y.prepare_filename(info)
 
