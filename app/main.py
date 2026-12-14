@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import auth, backup, config, db, images, releases, metadata, podcast_sources, podcasts, scanner
+from . import auth, backup, config, db, flags, images, releases, metadata, podcast_sources, podcasts, scanner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -65,6 +65,7 @@ async def lifespan(_app):
     db.init()
     log.info("Music folders: %s | data: %s | ffmpeg: %s", config.MUSIC_DIRS, config.DATA_DIR, FFMPEG or "not found")
     metadata.start()
+    scanner.after_scan.append(flags.tidy)
     if config.SCAN_ON_START:
         threading.Thread(target=scanner.scan, daemon=True).start()
     elif config.METADATA_LOOKUP:
@@ -1031,6 +1032,57 @@ def _online(fn):
 def metadata_status(user=Depends(admin_user)):
     with db.session() as conn:
         return metadata.summary(conn)
+
+
+# ------------------------------------------------------------------ flagged songs
+class FlagIn(BaseModel):
+    reason: str
+    note: str | None = None
+
+
+@app.get("/api/flags/reasons")
+def flag_reasons(user=Depends(current_user)):
+    return flags.REASONS
+
+
+@app.get("/api/flags/mine")
+def my_flags(user=Depends(current_user)):
+    return flags.mine(user["id"])
+
+
+@app.put("/api/tracks/{track_id}/flag")
+def flag_track(track_id: int, body: FlagIn, user=Depends(current_user)):
+    try:
+        return flags.flag(track_id, user, body.reason, body.note)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@app.delete("/api/tracks/{track_id}/flag")
+def unflag_track(track_id: int, user=Depends(current_user)):
+    return {"ok": flags.unflag(track_id, user["id"])}
+
+
+@app.get("/api/admin/flags")
+def admin_flags(user=Depends(admin_user)):
+    return {"flags": flags.open_flags(), "file": config.FLAG_FILE, "reasons": flags.REASONS}
+
+
+class FlagIds(BaseModel):
+    ids: list[int]
+
+
+@app.post("/api/admin/flags/fixed")
+def flags_fixed(body: FlagIds, user=Depends(admin_user)):
+    return {"closed": flags.close(body.ids, f"Marked fixed by {user['username']}")}
+
+
+@app.get("/api/admin/flags/file")
+def flags_file(user=Depends(admin_user)):
+    return Response(flags.write_file(), media_type="text/plain; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="flagged-songs.txt"'})
 
 
 # ------------------------------------------------------------------ new releases from your artists

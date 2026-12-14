@@ -56,6 +56,8 @@ PODCAST_KEEP_DAYS = float(os.environ.get("PODCAST_KEEP_DAYS", "7"))
 NEW_RELEASES = _bool(os.environ.get("NEW_RELEASES"), True)
 NEW_RELEASES_HOURS = max(1.0, float(os.environ.get("NEW_RELEASES_HOURS", "24")))
 NEW_RELEASE_DAYS = max(7, int(os.environ.get("NEW_RELEASE_DAYS", "120")))
+# Songs listeners flag as wrong are listed in this text file
+FLAG_FILE = os.environ.get("FLAG_FILE") or os.path.join(DATA_DIR, "flagged-songs.txt")
 BACKUP_DAYS = float(os.environ.get("BACKUP_DAYS", "1"))   # back up the database this often (0 = never)
 BACKUP_KEEP = max(1, int(os.environ.get("BACKUP_KEEP", "7")))
 YOUTUBE_PODCASTS = _bool(os.environ.get("YOUTUBE_PODCASTS"), True)

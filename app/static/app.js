@@ -359,6 +359,8 @@ $('#btn-rate').onclick = () => {
   $('#btn-rate').textContent = S.settings.rate + '×';
 };
 $('#np-like').onclick = () => { const it = cur(); if (it?.type === 'track') toggleLike(it.id); };
+$('#np-flag').onclick = () => { const it = cur(); if (it?.type === 'track') flagModal(it); };
+$('#sh-flag').onclick = () => { const it = cur(); if (it?.type === 'track') flagModal(it); };
 const isPhone = () => matchMedia('(max-width: 860px)').matches;
 const goAlbum = () => { const it = cur(); if (it) location.hash = it.type === 'track' ? `#/album/${it.album_id}` : `#/podcast/${it.podcast_id}`; };
 const goArtist = () => { const it = cur(); if (it) location.hash = it.type === 'track' ? `#/artist/${it.artist_id}` : `#/podcast/${it.podcast_id}`; };
@@ -399,6 +401,7 @@ function renderSheet() {
   $('#sh-like').classList.toggle('hidden', it.type !== 'track');
   $('#sh-like').classList.toggle('on', !!it.liked);
   $('#sh-like').textContent = it.liked ? '♥' : '♡';
+  syncFlagButtons();
   averageColor(sized(it.cover, 128)).then(c => { if (c) sheet.style.setProperty('--sh-glow', `rgba(${c.join(',')},.28)`); });
   syncSheet();
   updateProgress();
@@ -424,6 +427,7 @@ function renderNowPlaying() {
   $('#np-like').classList.toggle('hidden', it.type !== 'track');
   $('#np-like').classList.toggle('on', !!it.liked);
   $('#np-like').textContent = it.liked ? '♥' : '♡';
+  syncFlagButtons();
   $('#btn-rate').classList.toggle('hidden', it.type !== 'episode');
   $('#btn-rate').textContent = (S.settings.rate || 1) + '×';
   document.title = `${it.title} · ${it.sub || ''}`;
@@ -604,6 +608,49 @@ function hideMenu() { $('#menu').classList.add('hidden'); }
 document.addEventListener('mousedown', e => { if (!e.target.closest('#menu')) hideMenu(); });
 window.addEventListener('resize', hideMenu);
 
+// ------------------------------------------------------------------ flag a song for fixing
+S.flags = {};
+function syncFlagButtons() {
+  const it = cur();
+  const isTrack = it?.type === 'track';
+  const flagged = isTrack && !!S.flags[it.id];
+  for (const id of ['#np-flag', '#sh-flag']) {
+    const b = $(id);
+    if (!b) continue;
+    b.classList.toggle('hidden', !isTrack);
+    b.classList.toggle('on', flagged);
+    b.title = flagged ? 'You flagged this song (click to change)' : 'Flag a problem with this song';
+  }
+}
+async function flagModal(it) {
+  S.flagReasons = S.flagReasons || await api('/flags/reasons');
+  const had = S.flags[it.id];
+  const pick = had?.reason || '';
+  openModal(`<h3>What's wrong with this song?</h3>
+    <p class="muted flag-song"><b>${esc(it.title)}</b> · ${esc(it.sub || '')}${it.album ? ` · ${esc(it.album)}` : ''}</p>
+    <form id="flag-form"><div class="flag-reasons">${Object.entries(S.flagReasons).map(([k, label]) =>
+      `<label class="flag-reason"><input type="radio" name="reason" value="${k}" ${k === pick ? 'checked' : ''} required><span>${esc(label)}</span></label>`).join('')}</div>
+      <textarea class="field" name="note" rows="3" maxlength="500" placeholder="Details (optional), e.g. the right title or artist">${esc(had?.note || '')}</textarea>
+      <p class="muted flag-help">Flagged songs are listed in a text file on the server so they can be fixed.</p>
+      <div class="modal-actions">${had ? '<button type="button" class="btn" data-unflag>Remove flag</button>' : ''}
+        <button type="button" class="btn" data-close>Cancel</button><button class="btn primary">${had ? 'Update flag' : 'Flag song'}</button></div></form>`);
+  $('#modal').onclick = async e => {
+    if (e.target.closest('[data-close]')) return closeModal();
+    if (e.target.closest('[data-unflag]')) {
+      await api(`/tracks/${it.id}/flag`, { method: 'DELETE' });
+      delete S.flags[it.id]; syncFlagButtons(); closeModal(); toast('Flag removed');
+    }
+  };
+  $('#flag-form').onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const r = await api(`/tracks/${it.id}/flag`, { method: 'PUT', body: { reason: f.reason.value, note: f.note.value } });
+      S.flags[it.id] = { reason: r.reason, note: r.note };
+      syncFlagButtons(); closeModal(); toast(had ? 'Flag updated' : 'Thanks, the song is flagged for fixing');
+    } catch (err) { toast(err.message, true); }
+  };
+}
 function trackMenu(x, y, list, i) {
   const it = list.items[i];
   const entries = [
@@ -611,6 +658,7 @@ function trackMenu(x, y, list, i) {
     { label: 'Add to queue', fn: () => addToQueue([it]) },
     { label: 'Add to playlist…', fn: () => addToPlaylistModal([it.id]) },
     { label: it.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', fn: () => toggleLike(it.id) },
+    { label: S.flags?.[it.id] ? 'Edit flag…' : 'Flag a problem…', fn: () => flagModal(it) },
     { label: 'Start radio from this song', fn: async () => { const r = await api(`/radio?seed_track=${it.id}`); playItems([it, ...r.map(trackItem)]); } },
     '-',
     { label: 'Go to album', fn: () => { location.hash = `#/album/${it.album_id}`; } },
@@ -1151,6 +1199,7 @@ const views = {
           <label><input type="checkbox" name="is_admin"> Admin</label><button class="btn">Add user</button></form></div>`;
       if (sc.running) pollScan();
       html += `<div class="panel"><h3>Online music info</h3><div id="md-panel">${await metadataPanel()}</div></div>`;
+      html += `<div class="panel"><h3>Flagged songs</h3><div id="flag-panel">${await flagPanel()}</div></div>`;
       html += `<div class="panel"><h3>Backups</h3><div id="backup-panel">${await backupPanel()}</div></div>`;
     }
     return html;
@@ -1188,6 +1237,31 @@ async function backupPanel() {
     ${rows || '<p class="muted">No backups yet.</p>'}
     <div class="form-row" style="margin-top:14px"><button class="btn" id="backup-now">Back up now</button></div>
     <p class="muted" style="font-size:13px">To restore: stop Waveshelf, replace <code>waveshelf.db</code> in the data folder with a downloaded backup (renamed to <code>waveshelf.db</code>), and start it again.</p>`;
+}
+async function flagPanel() {
+  const d = await api('/admin/flags');
+  const rows = d.flags.map(f => `<div class="flag-row">
+      <label class="flag-check"><input type="checkbox" value="${f.id}"></label>
+      <div class="flag-info"><div class="ellipsis"><b>${esc(f.title || f.path.split('/').pop())}</b>${f.artist ? ` <span class="muted">· ${esc(f.artist)}</span>` : ''}</div>
+        <div class="muted flag-why">${esc(d.reasons[f.reason] || f.reason)}${f.note ? `: ${esc(f.note)}` : ''} <span>(${esc(f.username || 'someone')}, ${fmtDate(f.created)})</span></div>
+        <div class="muted flag-path ellipsis" title="${esc(f.path)}">${esc(f.path)}</div></div>
+      ${f.album_id ? `<a class="btn small" href="#/album/${f.album_id}">Album</a>` : ''}</div>`).join('');
+  return `<p class="muted" style="font-size:14px;margin-top:-6px">Songs listeners flagged with the ⚑ button. They're also listed in <code>${esc(d.file)}</code> on the server.
+      A flag clears itself after a rescan when the file's tags change or the file is removed.</p>
+    ${rows ? `<div class="flag-list">${rows}</div>` : '<p class="muted">Nothing flagged right now.</p>'}
+    <div class="form-row" style="margin-top:14px">${rows ? '<button class="btn" id="flags-fixed">Mark selected as fixed</button>' : ''}
+      <a class="btn" href="/api/admin/flags/file" download>Download the list</a></div>`;
+}
+function wireFlagPanel() {
+  const btn = $('#flags-fixed');
+  if (!btn) return;
+  btn.onclick = async () => {
+    const ids = [...document.querySelectorAll('#flag-panel .flag-check input:checked')].map(x => +x.value);
+    if (!ids.length) return toast('Tick the songs that are fixed first', true);
+    const r = await api('/admin/flags/fixed', { method: 'POST', body: { ids } });
+    toast(`${plural(r.closed, 'song')} marked fixed`);
+    $('#flag-panel').innerHTML = await flagPanel(); wireFlagPanel();
+  };
 }
 function wireBackupPanel() {
   const btn = $('#backup-now');
@@ -1412,6 +1486,7 @@ function wireSettings() {
   if (!S.me.is_admin) return;
   wireMetadataPanel();
   wireBackupPanel();
+  wireFlagPanel();
   const scan = async full => { const r = await api('/admin/scan', { method: 'POST', body: { full } }); toast(r.ok ? 'Scan started' : r.detail); pollScan(); };
   $('#scan-btn').onclick = () => scan(false);
   $('#scan-full').onclick = () => scan(true);
@@ -1518,6 +1593,7 @@ async function boot() {
   $('#app').classList.remove('hidden');
   $('#user-chip').innerHTML = `<span class="avatar">${esc(S.me.username[0].toUpperCase())}</span>${esc(S.me.username)}`;
   await loadPlaylists();
+  api('/flags/mine').then(f => { S.flags = f; syncFlagButtons(); }).catch(() => { });
   if (P.idx < 0) restoreQueue();
   route();
 }

@@ -450,3 +450,23 @@ body.playing .play-btn.big .i-pause { display: block; }
 .rel-note { font-size: 12.5px; margin: 10px 0 0; }
 #modal:has(.rel-modal) { width: min(520px, 100%); }
 @media (max-width: 700px) { .mainnav a[data-nav="releases"] { display: none; } .rel-tools { margin-left: 0; } .rel-cover { width: 84px; height: 84px; } }
+
+/* ---------------------------------------------------------------- flag a song */
+.flag-btn svg { width: 17px; height: 17px; }
+.flag-btn.on { color: var(--brass); }
+.flag-song { font-size: 14px; margin: -8px 0 14px; }
+.flag-reasons { display: grid; gap: 6px; margin-bottom: 12px; }
+.flag-reason { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--grain); border-radius: 10px; cursor: pointer; font-size: 14.5px; }
+.flag-reason:hover { border-color: var(--dust); }
+.flag-reason:has(input:checked) { border-color: var(--brass); background: var(--brass-soft); }
+.flag-reason input { accent-color: var(--brass); margin: 0; }
+#flag-form textarea { width: 100%; resize: vertical; font: inherit; color: var(--paper); line-height: 1.45; }
+#flag-form textarea::placeholder { color: var(--dust); opacity: .8; }
+.flag-help { font-size: 12.5px; margin: 8px 0 0; }
+.flag-list { display: grid; gap: 2px; max-height: 420px; overflow-y: auto; }
+.flag-row { display: grid; grid-template-columns: 28px 1fr auto; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--grain); }
+.flag-info { min-width: 0; font-size: 14px; }
+.flag-why { font-size: 13px; }
+.flag-why span { opacity: .75; }
+.flag-path { font-size: 12px; font-family: ui-monospace, monospace; opacity: .7; }
+.flag-check input { accent-color: var(--brass); width: 16px; height: 16px; }

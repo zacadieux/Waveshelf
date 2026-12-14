@@ -38,6 +38,12 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - Playback speed control (0.75×–2×)
 - Episodes can be downloaded to the server so they keep working if the feed removes them. A downloaded episode is deleted a week after everyone subscribed has finished it (`PODCAST_KEEP_DAYS`)
 
+**Flag songs that need fixing**
+- The ⚑ button next to ♡ on the player (and "Flag a problem…" in any song's menu) lets anyone report a wrong title, artist, album, artwork, an audio problem or a duplicate, with an optional note
+- Flagged songs are written to `flagged-songs.txt` in the data folder, with each file's path, what Waveshelf shows, and every report
+- A flag clears itself when a rescan sees the file's tags changed or the file is gone. Admins can also tick songs off in **Settings → Flagged songs** or download the list there
+- Setting: `FLAG_FILE` (where the list is written)
+
 **Player**
 - Lock-screen and headphone controls (Media Session API), keyboard shortcuts, and a queue that is remembered between visits
 - Works on phones; use "Add to Home Screen" to install it like an app
@@ -121,6 +127,7 @@ All configuration is done with environment variables.
 | `NEW_RELEASES` | `true` | Look for new music from the artists in your library |
 | `NEW_RELEASES_HOURS` | `24` | How often to check |
 | `NEW_RELEASE_DAYS` | `120` | Show releases from the last N days |
+| `FLAG_FILE` | `/data/flagged-songs.txt` | Text file listing songs flagged for fixing |
 | `BACKUP_DAYS` | `1` | Back up the database every N days (`0` = off) |
 | `BACKUP_KEEP` | `7` | How many backups to keep |
 | `ALLOW_SIGNUP` | `false` | Let people create accounts from the login page |
