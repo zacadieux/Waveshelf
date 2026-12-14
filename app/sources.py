@@ -7,7 +7,7 @@ metadata.py works unchanged. IDs are prefixed with the source ("deezer:302127", 
 import logging
 import re
 
-from . import config
+from . import cleanup, config
 
 log = logging.getLogger("waveshelf.sources")
 
@@ -39,15 +39,30 @@ def _credit(names: list[str], ids: list | None = None) -> list[dict]:
     return out
 
 
+def _feat_credit(main_names: list[str], feat_text: str) -> list[dict]:
+    """[main…] + ' feat. ' + featured artists, shaped like a MusicBrainz credit."""
+    credit = _credit(main_names)
+    credit[-1]["joinphrase"] = " feat. "
+    feats = [f.strip() for f in re.split(r"\s*(?:,|&| and )\s*", feat_text) if f.strip()]
+    return credit + _credit(feats)
+
+
 def _release(source_id, title, artists, date, rtype, compilation, label, genre, cover, tracks, track_count=None):
-    """Build a MusicBrainz-shaped release dict. tracks: [(disc, no, title, seconds, track_id, [artist names])]."""
+    """Build a MusicBrainz-shaped release dict. tracks: [(disc, no, title, seconds, track_id, [artist names])].
+    Featured artists that these services put in titles ("Song (feat. X)") are moved into the credit."""
     media = {}
     for disc, no, t, secs, tid, tartists in tracks:
+        main = [a for a in (tartists or []) if a] or artists
+        clean, found = cleanup.clean_title(t or "", main[0] if main else None)
+        credit = _credit(main) if tartists else None
+        if found and " feat. " in found:
+            credit = _feat_credit(main, found.split(" feat. ", 1)[1])
         media.setdefault(disc or 1, []).append({
-            "position": no, "title": t, "length": int(secs * 1000) if secs else None,
-            "recording": {"id": tid, "title": t},
-            "artist-credit": _credit(tartists) if tartists else None,
+            "position": no, "title": clean, "length": int(secs * 1000) if secs else None,
+            "recording": {"id": tid, "title": clean},
+            "artist-credit": credit,
         })
+    title = cleanup.clean_title(title or "", artists[0] if artists else None)[0]
     return {
         "id": source_id, "title": title, "date": date, "status": "Official", "country": None,
         "artist-credit": _credit(artists),

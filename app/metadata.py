@@ -24,7 +24,7 @@ from urllib.parse import quote
 
 import httpx
 
-from . import config, db, scanner, sources
+from . import cleanup, config, db, scanner, sources
 
 log = logging.getLogger("waveshelf.metadata")
 
@@ -33,6 +33,7 @@ UA = {"User-Agent": "Waveshelf/1.1 ( https://github.com/zacadieux/Waveshelf )", 
 VARIOUS_MBID = "89ad4ac3-39f7-470e-963a-56509c546377"
 UNKNOWN_ARTISTS = {"", "unknown artist", "unknown", "various", "various artists", "va", "artist"}
 RETRY_AFTER_DAYS = 30
+MATCHER_VERSION = "2"  # bump to retry everything not found after matching improves
 FPCALC = shutil.which("fpcalc")
 
 status = {"running": False, "phase": "", "current": "", "processed": 0, "matched": 0, "not_found": 0,
@@ -168,7 +169,10 @@ def _genre(genres) -> str | None:
     genres = sorted((g for g in genres or [] if g.get("name")), key=lambda g: -(g.get("count") or 0))
     if not genres:
         return None
-    return " ".join(w if w.isupper() else w.capitalize() for w in genres[0]["name"].split())
+    name = genres[0]["name"].strip()
+    if any(ch.isupper() for ch in name):  # already cased by the source ("Rap/Hip Hop", "R&B")
+        return name
+    return re.sub(r"[a-z]+", lambda m: m.group(0).capitalize(), name)  # MusicBrainz: "hip hop" -> "Hip Hop"
 
 
 def _is_unknown(name) -> bool:
@@ -240,13 +244,13 @@ def map_tracks(local: list, rel: dict) -> dict:
     remote = release_tracks(rel)
     pairs = []
     for lt in local:
-        ltitle = lt["tag_title"] or lt["title"]
+        names = {lt["tag_title"] or "", lt["title"] or "", cleanup.without_parens(lt["title"] or "")} - {""}
         for i, rt in enumerate(remote):
             if lt["tag_mb_track_id"] and lt["tag_mb_track_id"] == rt["rec"]:
                 pairs.append((3.0, lt["id"], i))
                 continue
             pos = 1.0 if lt["tag_track_no"] == rt["no"] and (lt["tag_disc_no"] or 1) == rt["disc"] else 0.0
-            title_s = sim(ltitle, rt["title"])
+            title_s = max(sim(n, rt["title"]) for n in names) if names else 0.0
             d = dur_score(lt["duration"], rt["length"])
             score = 0.55 * title_s + 0.25 * d + 0.2 * pos
             if pos and d > 0.8 and title_s < 0.55:  # untitled files with correct numbering
@@ -521,6 +525,10 @@ def process_album(album_id: int) -> str:
         if artist and _is_unknown(artist) and artist.lower() not in ("various artists", "various"):
             artist = _most_common(t["tag_artist"] for t in tracks if not _is_unknown(t["tag_artist"])) or artist
         from_folder = all(t["album_from_folder"] for t in tracks)
+        if cleanup.is_generic_album(title):  # "music", "Downloads"…: not a real album
+            with db.session() as conn:
+                conn.execute("UPDATE albums SET mb_status='not_found', mb_checked=? WHERE id=?", (int(time.time()), album_id))
+            return "not_found"
         year = _most_common(t["tag_year"] for t in tracks)
         if not (from_folder and _is_unknown(artist)):
             for src in sources.enabled():
@@ -548,20 +556,36 @@ _NUM_PREFIX = re.compile(r"^\s*(\d{1,2}[-.]\s*)?\d{1,3}\s*[-._)]?\s+")
 
 
 def guess_song(track: dict):
+    """(title, credit) for a file: cleaned tags, or "Artist - Title" parsed from the file name."""
     stem = os.path.splitext(os.path.basename(track["path"]))[0]
-    title = track["tag_title"] or stem
+    raw = track["tag_title"] or stem
     artist = None if _is_unknown(track["tag_artist"]) else track["tag_artist"]
-    if title == stem:  # no title tag: parse the file name
-        clean = _NUM_PREFIX.sub("", stem).replace("_", " ").strip()
-        if " - " in clean:
-            left, right = clean.split(" - ", 1)
-            if artist:
-                title = right if sim(left, artist) > 0.8 else clean
-            else:
-                artist, title = left.strip(), right.strip()
-        else:
-            title = clean
-    return title, artist
+    if raw == stem:  # no title tag: work from the file name
+        raw = _NUM_PREFIX.sub("", stem).replace("_", " ").strip()
+    title, credit = cleanup.clean_title(raw, artist)
+    if not artist and not credit and " - " in raw:
+        left, right = raw.split(" - ", 1)
+        credit, title = left.strip(), cleanup.clean_title(right)[0]
+    return title, (credit or artist)
+
+
+def _artist_queries(credit: str | None) -> list[str]:
+    """Search with the lead credit first ('Joyner Lucas & Lil Baby'), then just the main artist."""
+    out = []
+    for a in (cleanup.lead_credit(credit), cleanup.primary_artist(credit)):
+        if a and a not in out:
+            out.append(a)
+    return out
+
+
+def _song_score(title, credit, duration, cand_title, cand_artist_credit_or_name, cand_length):
+    t = max(sim(title, cand_title), sim(cleanup.without_parens(title), cleanup.without_parens(cand_title or "")))
+    if isinstance(cand_artist_credit_or_name, list):
+        a = max(artist_sim(q, cand_artist_credit_or_name) for q in [credit] + _artist_queries(credit))
+    else:
+        name = cand_artist_credit_or_name or ""
+        a = max(sim(q, n) for q in [credit] + _artist_queries(credit) for n in {name, cleanup.primary_artist(name) or name})
+    return 0.5 * t + 0.35 * a + 0.15 * dur_score(duration, cand_length)
 
 
 def acoustid_recording(path: str, duration) -> str | None:
@@ -598,19 +622,21 @@ def _song_from_other_sources(title, artist, duration):
     for src in sources.enabled():
         if src == "musicbrainz":
             continue
-        try:
-            hits = sources.SEARCH_TRACKS[src](title, artist)
-        except (Offline, Throttled):
-            raise
-        except Exception as exc:
-            log.info("%s song search failed: %s", src, exc)
-            continue
         best, best_s = None, 0.0
-        for h in hits:
-            s = (0.5 * sim(title, h["title"]) + 0.35 * max(sim(artist, h["artist"]), sim(artist, (h["artist"] or "").split(",")[0]))
-                 + 0.15 * dur_score(duration, h.get("length")))
-            if s > best_s:
-                best, best_s = h, s
+        for query_artist in _artist_queries(artist):
+            try:
+                hits = sources.SEARCH_TRACKS[src](cleanup.without_parens(title), query_artist)
+            except (Offline, Throttled):
+                raise
+            except Exception as exc:
+                log.info("%s song search failed: %s", src, exc)
+                break
+            for h in hits:
+                s = _song_score(title, artist, duration, h["title"], h["artist"], h.get("length"))
+                if s > best_s:
+                    best, best_s = h, s
+            if best_s >= 0.8:
+                break
         if not best or best_s < 0.8:
             continue
         rel = fetch_release(best["album_id"])
@@ -619,7 +645,7 @@ def _song_from_other_sources(title, artist, duration):
         tracks = release_tracks(rel)
         rt = next((x for x in tracks if x["rec"] == best["id"]), None) or max(
             tracks, key=lambda x: sim(x["title"], best["title"]), default=None)
-        if rt and sim(rt["title"], title) >= 0.7:
+        if rt and max(sim(rt["title"], title), sim(cleanup.without_parens(rt["title"]), cleanup.without_parens(title))) >= 0.7:
             return rel, rt
     return None, None
 
@@ -630,20 +656,23 @@ def process_track(track_id: int) -> str:
     if not row:
         return "gone"
     t = dict(row)
-    title, artist = guess_song(t)
+    title, artist = guess_song(t)  # artist = full credit, e.g. "Joyner Lucas feat. Blackbear"
     status["current"] = f"{artist or '?'} – {title}"
     rec_id = t["tag_mb_track_id"] or acoustid_recording(t["path"], t["duration"])
     rec = None
     if not rec_id and artist and "musicbrainz" in sources.enabled():
-        res = mb("/recording", query=f"recording:{lucene(title)} AND artist:{lucene(artist)}", limit=10) or {}
-        best, best_s = None, 0.0
-        for r in res.get("recordings", []):
-            s = (0.5 * sim(title, r.get("title")) + 0.35 * artist_sim(artist, r.get("artist-credit"))
-                 + 0.15 * dur_score(t["duration"], (r.get("length") or 0) / 1000 or None))
-            if s > best_s:
-                best, best_s = r, s
-        if best and best_s >= 0.8:
-            rec_id = best["id"]
+        for query_artist in _artist_queries(artist):
+            res = mb("/recording", query=f"recording:{lucene(cleanup.without_parens(title))} AND artist:{lucene(query_artist)}",
+                     limit=10) or {}
+            best, best_s = None, 0.0
+            for r in res.get("recordings", []):
+                s = _song_score(title, artist, t["duration"], r.get("title"), r.get("artist-credit"),
+                                (r.get("length") or 0) / 1000 or None)
+                if s > best_s:
+                    best, best_s = r, s
+            if best and best_s >= 0.8:
+                rec_id = best["id"]
+                break
     if rec_id:
         rec = mb(f"/recording/{rec_id}", inc="releases+release-groups+artist-credits")
     rel_id = pick_release_for_recording(rec) if rec else None
@@ -822,6 +851,10 @@ def run_once(retry_failed=False):
             cutoff = 0 if retry_failed else int(time.time()) - RETRY_AFTER_DAYS * 86400
             conn.execute("UPDATE albums SET mb_status=NULL WHERE mb_status IN ('not_found','error') AND COALESCE(mb_checked,0)<=?",
                          (cutoff,))
+            if db.get_meta(conn, "matcher_version") != MATCHER_VERSION:
+                conn.execute("UPDATE albums SET mb_status=NULL WHERE mb_status='not_found'")
+                conn.execute("UPDATE tracks SET mb_status=NULL WHERE mb_status IN ('not_found','unmatched')")
+                db.set_meta(conn, "matcher_version", MATCHER_VERSION)
             # New sources switched on: give everything they could help with another look.
             signature = ",".join(sources.enabled())
             if db.get_meta(conn, "lookup_sources") != signature:

@@ -7,7 +7,7 @@ import time
 
 import mutagen
 
-from . import config, db
+from . import cleanup, config, db
 
 log = logging.getLogger("waveshelf.scanner")
 
@@ -65,19 +65,25 @@ def read_tags(path: str) -> dict:
     folder = os.path.basename(os.path.dirname(path))
     artist = _first(tags, "artist", "performer", "Author") or "Unknown Artist"
     album = _first(tags, "album", "WM/AlbumTitle")
+    raw_title = _first(tags, "title", "Title") or base
+    # Video-site titles ("Artist ft X - Song (Official Video)") -> clean title + credit, for display.
+    clean, credit = cleanup.clean_title(raw_title, None if artist == "Unknown Artist" else artist)
     return {
-        "title": _first(tags, "title", "Title") or base,
+        "title": raw_title,
+        "display_title": clean,
+        "credit": credit,
         "title_from_file": not _first(tags, "title", "Title"),
         "mb_album_id": _first(tags, "musicbrainz_albumid", "MusicBrainz/Album Id"),
         "mb_track_id": _first(tags, "musicbrainz_trackid", "MusicBrainz/Track Id"),
         "artist": artist,
         "albumartist": _first(tags, "albumartist", "album artist", "album_artist", "WM/AlbumArtist"),
         "album": album or folder or "Unknown Album",
-        "album_from_folder": not album,
+        # No real album name (missing, or a placeholder like "music" / "Downloads")
+        "album_from_folder": not album or cleanup.is_generic_album(album),
         "track_no": _num(_first(tags, "tracknumber", "WM/TrackNumber")),
         "disc_no": _num(_first(tags, "discnumber", "WM/PartOfSet")),
         "year": _year(_first(tags, "date", "originaldate", "year", "WM/Year")),
-        "genre": _first(tags, "genre", "WM/Genre"),
+        "genre": cleanup.clean_genre(_first(tags, "genre", "WM/Genre")),
         "duration": duration,
         "format": os.path.splitext(path)[1].lower().lstrip("."),
     }
@@ -219,7 +225,7 @@ def _process_dir(conn, directory, files, existing, caches, full):
         raw = (m["title"], m["artist"], m["album"], m["albumartist"], m["track_no"], m["disc_no"], m["year"],
                m["genre"], m["mb_album_id"], m["mb_track_id"], int(m["album_from_folder"]))
         tech = (m["duration"], m["format"], st.st_size, int(st.st_mtime))
-        display = (m["title"], artist_id, album_id, m["track_no"], m["disc_no"], m["genre"], m["year"])
+        display = (m["display_title"], artist_id, album_id, m["track_no"], m["disc_no"], m["genre"], m["year"])
         ex = existing.get(path)
         if ex:
             old = conn.execute("SELECT tag_title, tag_artist, tag_album, tag_albumartist, mb_recording_id, album_id "
@@ -234,19 +240,20 @@ def _process_dir(conn, directory, files, existing, caches, full):
                 pass  # matched online: keep the looked-up title/artist/album/numbers
             else:
                 conn.execute("UPDATE tracks SET title=?,artist_id=?,album_id=?,track_no=?,disc_no=?,genre=?,year=?,"
-                             "artist_credit=NULL,mb_recording_id=NULL,"
+                             "artist_credit=?,mb_recording_id=NULL,"
                              "mb_status=CASE WHEN ? THEN NULL ELSE mb_status END WHERE id=?",
-                             display + (int(retagged or not old["mb_recording_id"] and old["album_id"] != album_id), ex["id"]))
+                             display + (m["credit"], int(retagged or not old["mb_recording_id"] and old["album_id"] != album_id),
+                                        ex["id"]))
                 if retagged or old["album_id"] != album_id:
                     conn.execute("UPDATE albums SET mb_status=NULL WHERE id=? AND COALESCE(mb_status,'') "
                                  "NOT IN ('ignored','manual')", (album_id,))
             status["updated"] += 1
         else:
-            conn.execute("INSERT INTO tracks(title,artist_id,album_id,track_no,disc_no,genre,year,"
+            conn.execute("INSERT INTO tracks(title,artist_id,album_id,track_no,disc_no,genre,year,artist_credit,"
                          "tag_title,tag_artist,tag_album,tag_albumartist,tag_track_no,tag_disc_no,tag_year,tag_genre,"
                          "tag_mb_album_id,tag_mb_track_id,album_from_folder,duration,format,size,mtime,path,added_at) "
-                         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                         display + raw + tech + (path, now))
+                         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         display + (m["credit"],) + raw + tech + (path, now))
             # New file in an album that was already looked up -> look it up again (fills in the new track).
             conn.execute("UPDATE albums SET mb_status=NULL WHERE id=? AND mb_status='matched'", (album_id,))
             status["added"] += 1
