@@ -154,6 +154,13 @@ Once it's on HTTPS, set `COOKIE_SECURE=true`.
 ## Tips
 
 - **Tag your files.** Good tags still make matching faster and more accurate. Albums tagged with [MusicBrainz Picard](https://picard.musicbrainz.org/) are matched instantly by their release ID, with no searching.
+- **Untagged files are fine too.** When tags are missing or useless ("Track 01"), Waveshelf reads the file name and folders:
+  - track and disc numbers (`03 - …`, `1-07 …`)
+  - `Artist - Title`, `Title - Artist` and `Artist - Album - Title`
+  - folders like `Artist/Album/` or `Artist - Album (2019)/`
+  - download-site junk (`y2mate.com - …`, `[320kbps]`, `(Official Video)`, underscores)
+
+  For yt-dlp files with a video ID (`Song [dQw4w9WgXcQ].m4a`), the online lookup asks YouTube for the real title and channel. A file with only a song title is matched when exactly one artist has a song of that name and length.
 - If you rename or move files, the next scan treats them as new songs, so they drop out of playlists and likes.
 - If a drive is unplugged or a music folder is empty during a scan, Waveshelf skips that folder instead of deleting its songs from the library.
 - **Full rescan** in Settings re-reads every tag and all artwork. Use it after a big retagging session.

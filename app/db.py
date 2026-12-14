@@ -302,9 +302,11 @@ def init() -> None:
     conn.execute("PRAGMA optimize")
     # v2.1: display titles are now cleaned of video-site clutter -> re-read every file once.
     conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
-    if conn.execute("SELECT value FROM meta WHERE key='clean_titles'").fetchone() is None:
+    # v2.2: file names and folders are now used for untagged files -> re-read every file once.
+    row = conn.execute("SELECT value FROM meta WHERE key='clean_titles'").fetchone()
+    if row is None or row[0] != "2":
         conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('needs_full_scan', '1')")
-        conn.execute("INSERT INTO meta(key, value) VALUES('clean_titles', '1')")
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('clean_titles', '2')")
     conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     conn.close()
 

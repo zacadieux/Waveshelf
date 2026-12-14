@@ -7,7 +7,7 @@ import time
 
 import mutagen
 
-from . import cleanup, config, db
+from . import cleanup, config, db, filenames
 
 log = logging.getLogger("waveshelf.scanner")
 
@@ -50,7 +50,10 @@ def _year(value):
     return int(digits) if len(digits) == 4 else None
 
 
-def read_tags(path: str) -> dict:
+def read_tags(path: str, root: str | None = None, numbered: bool = False, known_artist=None) -> dict:
+    """Tags from the file; anything missing (or useless, like "Track 01") is worked out from the file name
+    and folders. `known_artist(name)` says whether an artist is already in the library (helps pick
+    "Title - Artist" vs "Artist - Title")."""
     try:
         f = mutagen.File(path, easy=True)
     except Exception:
@@ -63,26 +66,48 @@ def read_tags(path: str) -> dict:
         pass
     base = os.path.splitext(os.path.basename(path))[0]
     folder = os.path.basename(os.path.dirname(path))
-    artist = _first(tags, "artist", "performer", "Author") or "Unknown Artist"
-    album = _first(tags, "album", "WM/AlbumTitle")
-    raw_title = _first(tags, "title", "Title") or base
+    tag_title = _first(tags, "title", "Title")
+    tag_artist = _first(tags, "artist", "performer", "Author")
+    tag_album = _first(tags, "album", "WM/AlbumTitle")
+    track_no = _num(_first(tags, "tracknumber", "WM/TrackNumber"))
+    disc_no = _num(_first(tags, "discnumber", "WM/PartOfSet"))
+    year = _year(_first(tags, "date", "originaldate", "year", "WM/Year"))
+
+    title, artist, album = tag_title, tag_artist, tag_album
+    if filenames.is_junk_title(tag_title, base) or not tag_artist or not tag_album or not track_no:
+        readings = filenames.parse_path(path, root, numbered, tag_artist)
+        if known_artist and not tag_artist:
+            # Prefer the reading whose artist is already in the library ("Bohemian Rhapsody - Queen")
+            readings.sort(key=lambda r: 0 if r["artist"] and known_artist(r["artist"]) else 1)
+        if readings:
+            r = readings[0]
+            if filenames.is_junk_title(tag_title, base):
+                title = r["title"]
+            if r["how"] != "title, folder guess":  # a lone folder name isn't shown as the artist
+                artist = artist or r["artist"]
+            album = album or r["album"]
+            track_no = track_no or r["track_no"]
+            disc_no = disc_no or r["disc_no"]
+            year = year or r["year"]
+    artist = artist or "Unknown Artist"
+    title = title or base
     # Video-site titles ("Artist ft X - Song (Official Video)") -> clean title + credit, for display.
-    clean, credit = cleanup.clean_title(raw_title, None if artist == "Unknown Artist" else artist)
+    clean, credit = cleanup.clean_title(title, None if artist == "Unknown Artist" else artist)
     return {
-        "title": raw_title,
+        "title": tag_title or base,          # raw title tag (or the file name) for change detection
         "display_title": clean,
         "credit": credit,
-        "title_from_file": not _first(tags, "title", "Title"),
+        "title_from_file": not tag_title,
         "mb_album_id": _first(tags, "musicbrainz_albumid", "MusicBrainz/Album Id"),
         "mb_track_id": _first(tags, "musicbrainz_trackid", "MusicBrainz/Track Id"),
         "artist": artist,
         "albumartist": _first(tags, "albumartist", "album artist", "album_artist", "WM/AlbumArtist"),
         "album": album or folder or "Unknown Album",
         # No real album name (missing, or a placeholder like "music" / "Downloads")
-        "album_from_folder": not album or cleanup.is_generic_album(album),
-        "track_no": _num(_first(tags, "tracknumber", "WM/TrackNumber")),
-        "disc_no": _num(_first(tags, "discnumber", "WM/PartOfSet")),
-        "year": _year(_first(tags, "date", "originaldate", "year", "WM/Year")),
+        "album_from_folder": not tag_album or cleanup.is_generic_album(tag_album),
+        "track_no": track_no,
+        "disc_no": disc_no,
+        "year": year,
         "genre": cleanup.clean_genre(_first(tags, "genre", "WM/Genre")),
         "duration": duration,
         "format": os.path.splitext(path)[1].lower().lstrip("."),
@@ -185,7 +210,7 @@ def _album_id(conn, title: str, album_artist: str, artist_id: int, year, cache: 
 TAG_FIELDS = ("title", "artist", "album", "albumartist")
 
 
-def _process_dir(conn, directory, files, existing, caches, full):
+def _process_dir(conn, directory, files, existing, caches, full, root=None):
     """Read every audio file in one folder (if any changed) so compilations group correctly."""
     stats = {}
     changed = False
@@ -202,7 +227,13 @@ def _process_dir(conn, directory, files, existing, caches, full):
     if not changed:
         return list(stats.keys())
 
-    metas = {p: read_tags(p) for p in stats}
+    numbered = filenames.numbered_folder(list(files))
+
+    def known_artist(name):
+        return name in caches["artist"] or conn.execute(
+            "SELECT 1 FROM artists WHERE name=? COLLATE NOCASE LIMIT 1", (name,)).fetchone() is not None
+
+    metas = {p: read_tags(p, root, numbered, known_artist) for p in stats}
     # Untagged compilations: same album title in one folder with several artists -> "Various Artists".
     by_album: dict[str, set] = {}
     for m in metas.values():
@@ -306,7 +337,7 @@ def scan(full: bool = False) -> None:
                     audio = sorted(f for f in files if not f.startswith(".")
                                    and os.path.splitext(f)[1].lower() in AUDIO_EXT)
                     if audio:
-                        seen.update(_process_dir(conn, directory, audio, existing, caches, full))
+                        seen.update(_process_dir(conn, directory, audio, existing, caches, full, root))
                         conn.commit()
 
             # Remove tracks whose files are gone (only under folders that are currently reachable).

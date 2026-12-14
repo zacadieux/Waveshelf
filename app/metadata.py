@@ -24,7 +24,7 @@ from urllib.parse import quote
 
 import httpx
 
-from . import cleanup, config, db, scanner, sources
+from . import cleanup, config, db, filenames, scanner, sources
 
 log = logging.getLogger("waveshelf.metadata")
 
@@ -33,7 +33,7 @@ UA = {"User-Agent": "Waveshelf/1.1 ( https://github.com/zacadieux/Waveshelf )", 
 VARIOUS_MBID = "89ad4ac3-39f7-470e-963a-56509c546377"
 UNKNOWN_ARTISTS = {"", "unknown artist", "unknown", "various", "various artists", "va", "artist"}
 RETRY_AFTER_DAYS = 30
-MATCHER_VERSION = "2"  # bump to retry everything not found after matching improves
+MATCHER_VERSION = "3"  # bump to retry everything not found after matching improves
 FPCALC = shutil.which("fpcalc")
 
 status = {"running": False, "phase": "", "current": "", "processed": 0, "matched": 0, "not_found": 0,
@@ -555,18 +555,56 @@ def process_album(album_id: int) -> str:
 _NUM_PREFIX = re.compile(r"^\s*(\d{1,2}[-.]\s*)?\d{1,3}\s*[-._)]?\s+")
 
 
-def guess_song(track: dict):
-    """(title, credit) for a file: cleaned tags, or "Artist - Title" parsed from the file name."""
+def _root_for(path: str) -> str | None:
+    for root in config.MUSIC_DIRS:
+        root = os.path.abspath(root)
+        if os.path.abspath(path).startswith(root + os.sep):
+            return root
+    return None
+
+
+def _youtube_title(video_id: str) -> tuple[str, str] | None:
+    """Video title + channel for a YouTube id found in a file name (oEmbed: public, no key)."""
+    try:
+        data = http_get("https://www.youtube.com/oembed",
+                        {"url": f"https://www.youtube.com/watch?v={video_id}", "format": "json"}) or {}
+    except (Offline, Throttled):
+        raise
+    except Exception:
+        return None
+    channel = re.sub(r"\s*(?:-\s*Topic|VEVO|Official(?: Channel| Music)?|Music)\s*$", "", data.get("author_name") or "",
+                     flags=re.I).strip()
+    return (data.get("title") or "", channel) if data.get("title") else None
+
+
+def song_readings(track: dict) -> list[tuple[str, str | None]]:
+    """Possible (title, artist) for a file, most likely first: tags, YouTube title, then file name and folders."""
     stem = os.path.splitext(os.path.basename(track["path"]))[0]
-    raw = track["tag_title"] or stem
-    artist = None if _is_unknown(track["tag_artist"]) else track["tag_artist"]
-    if raw == stem:  # no title tag: work from the file name
-        raw = _NUM_PREFIX.sub("", stem).replace("_", " ").strip()
-    title, credit = cleanup.clean_title(raw, artist)
-    if not artist and not credit and " - " in raw:
-        left, right = raw.split(" - ", 1)
-        credit, title = left.strip(), cleanup.clean_title(right)[0]
-    return title, (credit or artist)
+    tag_artist = None if _is_unknown(track["tag_artist"]) else track["tag_artist"]
+    readings = []
+    tag_title = track["tag_title"]
+    if tag_title and not filenames.is_junk_title(tag_title, stem):
+        title, credit = cleanup.clean_title(tag_title, tag_artist)
+        readings.append((title, credit or tag_artist))
+    parsed = filenames.parse_path(track["path"], _root_for(track["path"]), False, tag_artist)
+    video_id = next((r["video_id"] for r in parsed if r.get("video_id")), None)
+    if video_id:
+        yt = _youtube_title(video_id)
+        if yt:
+            title, credit = cleanup.clean_title(yt[0], tag_artist or yt[1] or None)
+            readings.insert(0 if not readings else 1, (title, credit or tag_artist or yt[1] or None))
+    readings += [(r["title"], r["artist"] or tag_artist) for r in parsed]
+    out = []
+    for title, artist in readings:
+        if title and not filenames.is_junk_title(title) and (title, artist) not in out:
+            out.append((title, artist))
+    return out
+
+
+def guess_song(track: dict):
+    """Most likely (title, credit) for a file."""
+    readings = song_readings(track)
+    return readings[0] if readings else (os.path.splitext(os.path.basename(track["path"]))[0], None)
 
 
 def _artist_queries(credit: str | None) -> list[str]:
@@ -650,29 +688,53 @@ def _song_from_other_sources(title, artist, duration):
     return None, None
 
 
+def _mb_recording(title: str, artist: str, duration) -> str | None:
+    for query_artist in _artist_queries(artist):
+        res = mb("/recording", query=f"recording:{lucene(cleanup.without_parens(title))} AND artist:{lucene(query_artist)}",
+                 limit=10) or {}
+        best, best_s = None, 0.0
+        for r in res.get("recordings", []):
+            s = _song_score(title, artist, duration, r.get("title"), r.get("artist-credit"),
+                            (r.get("length") or 0) / 1000 or None)
+            if s > best_s:
+                best, best_s = r, s
+        if best and best_s >= 0.8:
+            return best["id"]
+    return None
+
+
+def _mb_recording_by_title(title: str, duration) -> str | None:
+    """No artist known: accept only an exact title whose length matches within 2.5 s, from a single artist."""
+    if not duration or len(cleanup.without_parens(title)) < 3:
+        return None
+    res = mb("/recording", query=f"recording:{lucene(cleanup.without_parens(title))}", limit=25) or {}
+    fits = [r for r in res.get("recordings", [])
+            if sim(title, r.get("title")) >= 0.95 and r.get("length") and abs(r["length"] / 1000 - duration) <= 2.5]
+    artists = {norm(credit_name(r.get("artist-credit"))) for r in fits}
+    if len(artists) == 1:
+        return max(fits, key=lambda r: r.get("score", 0))["id"]
+    return None
+
+
 def process_track(track_id: int) -> str:
     with db.session() as conn:
         row = conn.execute("SELECT * FROM tracks WHERE id=?", (track_id,)).fetchone()
     if not row:
         return "gone"
     t = dict(row)
-    title, artist = guess_song(t)  # artist = full credit, e.g. "Joyner Lucas feat. Blackbear"
+    readings = song_readings(t)  # [(title, credit)], most likely first
+    title, artist = readings[0] if readings else (os.path.basename(t["path"]), None)
     status["current"] = f"{artist or '?'} – {title}"
     rec_id = t["tag_mb_track_id"] or acoustid_recording(t["path"], t["duration"])
+    use_mb = "musicbrainz" in sources.enabled()
+    if not rec_id and use_mb:
+        for r_title, r_artist in readings:
+            if r_artist:
+                rec_id = _mb_recording(r_title, r_artist, t["duration"])
+                if rec_id:
+                    title, artist = r_title, r_artist
+                    break
     rec = None
-    if not rec_id and artist and "musicbrainz" in sources.enabled():
-        for query_artist in _artist_queries(artist):
-            res = mb("/recording", query=f"recording:{lucene(cleanup.without_parens(title))} AND artist:{lucene(query_artist)}",
-                     limit=10) or {}
-            best, best_s = None, 0.0
-            for r in res.get("recordings", []):
-                s = _song_score(title, artist, t["duration"], r.get("title"), r.get("artist-credit"),
-                                (r.get("length") or 0) / 1000 or None)
-                if s > best_s:
-                    best, best_s = r, s
-            if best and best_s >= 0.8:
-                rec_id = best["id"]
-                break
     if rec_id:
         rec = mb(f"/recording/{rec_id}", inc="releases+release-groups+artist-credits")
     rel_id = pick_release_for_recording(rec) if rec else None
@@ -682,8 +744,25 @@ def process_track(track_id: int) -> str:
         tracks = release_tracks(rel)
         rt = next((x for x in tracks if x["rec"] == rec["id"]), None) or max(
             tracks, key=lambda x: sim(x["title"], rec.get("title")), default=None)
-    if not rt and artist:
-        rel, rt = _song_from_other_sources(title, artist, t["duration"])
+    if not rt:
+        for r_title, r_artist in readings:
+            if r_artist:
+                rel, rt = _song_from_other_sources(r_title, r_artist, t["duration"])
+                if rt:
+                    break
+    if not rt and use_mb and (_is_unknown(t["tag_artist"]) or not t["tag_artist"]):
+        # No artist we trust: strict match on exact title + length, accepted only if one artist fits.
+        rec_id = None
+        for r_title in dict.fromkeys(r for r, _ in readings[:3]):
+            rec_id = _mb_recording_by_title(r_title, t["duration"])
+            if rec_id:
+                break
+        if rec_id:
+            rec = mb(f"/recording/{rec_id}", inc="releases+release-groups+artist-credits")
+            rel_id = pick_release_for_recording(rec) if rec else None
+            rel = fetch_release(rel_id) if rel_id else None
+            if rel:
+                rt = next((x for x in release_tracks(rel) if x["rec"] == rec_id), None)
     if not rel or not rt:
         with db.session() as conn:
             conn.execute("UPDATE tracks SET mb_status='not_found' WHERE id=?", (track_id,))
