@@ -1,6 +1,10 @@
+# Builds straight from GitHub, so this file is all you need on the server.
+#   First run / update to the latest code:  docker compose up -d --build
 services:
   waveshelf:
-    build: .
+    build:
+      context: https://github.com/zacadieux/Waveshelf.git#main
+    image: waveshelf:latest
     container_name: waveshelf
     restart: unless-stopped
     ports:
