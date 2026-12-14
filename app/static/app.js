@@ -67,7 +67,72 @@ const episodeItem = e => ({
 const registerList = (items, extra = {}) => { const id = 'L' + (++S.listSeq); S.lists[id] = { items, ...extra }; return id; };
 
 // ------------------------------------------------------------------ player
-const audio = new Audio();
+// Inside the Android app, Android's own player does the playing (background play, lock-screen and
+// car controls); NativeAudio stands in for the <audio> element and forwards everything to it.
+const NATIVE = window.WaveshelfAndroid || null;
+class NativeAudio {
+  constructor() {
+    this._src = ''; this._on = {}; this._volume = 1; this._muted = false; this._rate = 1; this.preload = 'auto';
+    this._st = { pos: 0, dur: NaN, paused: true, at: performance.now() };
+    window.__wsNative = { emit: (type, st) => this._emit(type, st) };
+    try { const st = JSON.parse(NATIVE.state() || '{}'); if (st.src) this._apply(st); } catch { }
+  }
+  _apply(st) {
+    if (!st) return;
+    this._st = { pos: st.pos || 0, dur: st.dur > 0 ? st.dur : NaN, paused: !!st.paused, buffering: !!st.buffering, at: performance.now() };
+    if (st.src) this._src = st.src;
+  }
+  _emit(type, st) {
+    this._apply(st);
+    for (const l of (this._on[type] || []).slice()) {
+      if (l.once) this.removeEventListener(type, l.fn);
+      try { l.fn.call(this, { type }); } catch (e) { console.error(e); }
+    }
+  }
+  addEventListener(type, fn, opts) { (this._on[type] ||= []).push({ fn, once: !!(opts && opts.once) }); }
+  removeEventListener(type, fn) { this._on[type] = (this._on[type] || []).filter(l => l.fn !== fn); }
+  get src() { return this._src; }
+  set src(url) {
+    this._src = url ? new URL(url, location.href).href : '';
+    this._st = { pos: 0, dur: NaN, paused: true, at: performance.now() };
+    if (this._src) NATIVE.load(JSON.stringify({ url: this._src, meta: nativeMeta(cur()), next: nativeNext() }));
+    else NATIVE.stop();
+  }
+  play() { this._st.paused = false; this._st.at = performance.now(); NATIVE.play(); return Promise.resolve(); }
+  pause() { NATIVE.pause(); }
+  get paused() { return this._st.paused; }
+  get currentTime() {
+    const s = this._st;
+    const t = s.paused || s.buffering ? s.pos : s.pos + (performance.now() - s.at) / 1000 * this._rate;
+    return isFinite(s.dur) ? Math.min(t, s.dur) : t;
+  }
+  set currentTime(t) { this._st.pos = t; this._st.at = performance.now(); NATIVE.seek(t); }
+  get duration() { return this._st.dur; }
+  get volume() { return this._volume; }
+  set volume(v) { this._volume = v; NATIVE.setVolume(this._muted ? 0 : v); }
+  get muted() { return this._muted; }
+  set muted(m) { this._muted = !!m; NATIVE.setVolume(m ? 0 : this._volume); }
+  get playbackRate() { return this._rate; }
+  set playbackRate(r) { this._rate = r; NATIVE.setRate(r); }
+}
+function nativeMeta(it) {
+  if (!it) return {};
+  return { title: it.title, artist: it.sub || '', album: it.album || '', artwork: new URL(it.cover, location.href).href };
+}
+// What plays after the current song, so Android can start it gaplessly even if the page is asleep.
+function nextForHint() {
+  if (P.repeat === 'one') return cur();
+  if (P.idx < P.queue.length - 1) return P.queue[P.idx + 1];
+  if (P.repeat === 'all' && P.queue.length) return P.queue[0];
+  return null;
+}
+function nativeNext() {
+  const n = nextForHint();
+  if (!n || n.type === 'episode') return null; // episodes resume where you left off, so the page loads them itself
+  return { url: new URL(urlFor(n), location.href).href, meta: nativeMeta(n) };
+}
+
+const audio = NATIVE ? new NativeAudio() : new Audio();
 audio.preload = 'auto';
 const P = { queue: [], idx: -1, shuffle: false, unshuffled: null, repeat: 'off', offset: 0, transcoding: false, logged: false, lastSave: 0 };
 const cur = () => P.queue[P.idx];
@@ -79,16 +144,22 @@ const curDuration = () => {
   return it.duration || 0;
 };
 
-function sourceFor(it, start = 0) {
-  if (it.type === 'episode') { P.transcoding = false; P.offset = 0; return `/api/episodes/${it.id}/stream`; }
+function wantsTranscode(it) {
   const q = S.settings.quality;
-  const tx = S.me?.transcoding && ((q && q !== 'original') || NEEDS_TRANSCODE.has(it.format));
-  if (tx) {
-    P.transcoding = true; P.offset = start;
+  return it.type === 'track' && !!S.me?.transcoding && ((q && q !== 'original') || NEEDS_TRANSCODE.has(it.format));
+}
+function urlFor(it, start = 0) {
+  if (it.type === 'episode') return `/api/episodes/${it.id}/stream`;
+  if (wantsTranscode(it)) {
+    const q = S.settings.quality;
     return `/api/tracks/${it.id}/stream?br=${q === 'original' ? 320 : q}&start=${start.toFixed(1)}`;
   }
-  P.transcoding = false; P.offset = 0;
   return `/api/tracks/${it.id}/stream`;
+}
+function sourceFor(it, start = 0) {
+  P.transcoding = wantsTranscode(it);
+  P.offset = P.transcoding ? start : 0;
+  return urlFor(it, start);
 }
 
 function loadAt(i, { autoplay = true, startAt = null } = {}) {
@@ -221,6 +292,21 @@ audio.addEventListener('error', () => {
   toast(`Can't play "${it?.title || 'this file'}"${it && NEEDS_TRANSCODE.has(it.format) && !S.me?.transcoding ? ' (install ffmpeg on the server to play this format)' : ''}`, true);
 });
 
+if (NATIVE) {
+  // Android moved on to the hinted next song by itself (gapless, works with the screen off).
+  audio.addEventListener('advanced', () => {
+    const before = cur();
+    if (before?.type === 'episode') saveEpisodeProgress(true, true);
+    if (P.repeat !== 'one') P.idx = P.idx < P.queue.length - 1 ? P.idx + 1 : 0;
+    const now = cur();
+    P.transcoding = now ? wantsTranscode(now) : false; P.offset = 0; P.logged = false;
+    renderNowPlaying();
+    persistQueue(); // also hands Android the following song
+  });
+  audio.addEventListener('nexttrack', () => next());
+  audio.addEventListener('previoustrack', () => prev());
+}
+
 const seekEl = $('#seek'), volEl = $('#volume');
 let seeking = false;
 function setRangeFill(el) { el.style.setProperty('--p', `${(el.value - el.min) / (el.max - el.min) * 100}%`); }
@@ -299,7 +385,9 @@ if ('mediaSession' in navigator) {
 }
 
 function persistQueue() {
-  store.set('queue', { queue: P.queue.slice(0, 1000), idx: P.idx, pos: curTime(), shuffle: P.shuffle, repeat: P.repeat });
+  store.set('queue', { queue: P.queue.slice(0, 1000), idx: P.idx, pos: curTime(), shuffle: P.shuffle, repeat: P.repeat,
+    offset: P.offset, transcoding: P.transcoding });
+  if (NATIVE && audio.src) NATIVE.setNext(JSON.stringify(nativeNext()));
 }
 window.addEventListener('pagehide', () => { persistQueue(); saveEpisodeProgress(true); });
 function restoreQueue() {
@@ -309,8 +397,12 @@ function restoreQueue() {
   P.shuffle = !!q.shuffle; $('#btn-shuffle').classList.toggle('on', P.shuffle);
   $('#btn-repeat').classList.toggle('on', P.repeat !== 'off'); $('#btn-repeat').classList.toggle('one', P.repeat === 'one');
   P.resumeAt = q.pos || 0;
+  if (NATIVE && audio.src) { // the app kept playing while the page reloaded
+    P.offset = q.offset || 0; P.transcoding = !!q.transcoding;
+    if (!audio.paused) document.body.classList.add('playing');
+  }
   renderNowPlaying();
-  $('#t-cur').textContent = fmt(P.resumeAt);
+  $('#t-cur').textContent = fmt(NATIVE && audio.src ? curTime() : P.resumeAt);
 }
 
 function renderQueue() {
@@ -842,7 +934,14 @@ const views = {
         <div class="form-row"><label style="flex:1">Streaming quality<br><small class="muted">${S.me.transcoding ? 'Lower bitrates save data on phones and slow connections (re-encoded to MP3 on the server).' : 'Install ffmpeg on the server to enable lower-bitrate streaming.'}</small></label>
         <select id="quality" ${S.me.transcoding ? '' : 'disabled'}>${[['original', 'Original file'], ['320', 'Very high (320 kbps)'], ['192', 'High (192 kbps)'], ['128', 'Normal (128 kbps)'], ['96', 'Data saver (96 kbps)']]
         .map(([v, l]) => `<option value="${v}" ${v === q ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+        ${NATIVE ? '' : '<p class="hint" style="margin:10px 0 0">Waveshelf for Android plays in the background with lock-screen controls: <a href="https://github.com/zacadieux/Waveshelf/releases" target="_blank" rel="noopener"><u>download it from GitHub</u></a>.</p>'}
         <p class="keys"><kbd>Space</kbd> play or pause <kbd>←</kbd><kbd>→</kbd> skip 10 seconds <kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> previous or next song <kbd>/</kbd> search</p></div>`;
+    if (NATIVE) {
+      html += `<div class="panel"><h3>Android app</h3>
+        <p>Version ${esc(NATIVE.appVersion())}, connected to <code>${esc(location.host)}</code>.</p>
+        <div class="form-row"><button class="btn primary" id="app-update">Check for updates</button>
+          <button class="btn" id="app-server">Change server</button></div></div>`;
+    }
     if (S.me.is_admin) {
       const [st, users] = await Promise.all([api('/admin/status'), api('/admin/users')]);
       const c = st.counts, sc = st.scan;
@@ -1039,6 +1138,12 @@ async function subscribe(url) {
 }
 
 function wireSettings() {
+  if (NATIVE) {
+    $('#app-update').onclick = () => NATIVE.checkForUpdates();
+    $('#app-server').onclick = async () => {
+      if (await confirmModal('Change server?', 'You’ll go back to the connect screen. Playback stops.', 'Change server')) NATIVE.changeServer();
+    };
+  }
   $('#logout').onclick = async () => { await api('/logout', { method: 'POST' }); audio.pause(); localStorage.removeItem('ws.queue'); location.reload(); };
   $('#quality').onchange = e => { S.settings.quality = e.target.value; store.set('settings', S.settings); toast('Applies from the next song'); };
   $('#pw-form').onsubmit = async e => {

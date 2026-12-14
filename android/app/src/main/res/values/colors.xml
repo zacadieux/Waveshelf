@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="walnut">#1C1712</color>
+    <color name="panel">#251E18</color>
+    <color name="grain">#3D3228</color>
+    <color name="paper">#F0E8DC</color>
+    <color name="dust">#A8998A</color>
+    <color name="brass">#D4A657</color>
+</resources>

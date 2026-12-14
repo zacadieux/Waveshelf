@@ -1,0 +1,193 @@
+package com.cadicarp.waveshelf
+
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.webkit.JavascriptInterface
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import org.json.JSONObject
+
+/**
+ * Exposed to the Waveshelf page as `window.WaveshelfAndroid`.
+ *
+ * The page keeps its own queue, shuffle and repeat logic; it hands each song to Android to play
+ * (plus a hint of what comes next, so the next song starts gaplessly even with the screen off).
+ * Player events are sent back to the page through `window.__wsNative.emit(type, state)`.
+ */
+class NativeBridge(private val activity: MainActivity) {
+
+    private val main = Handler(Looper.getMainLooper())
+    private var controller: MediaController? = null
+    private val pending = ArrayDeque<(MediaController) -> Unit>()
+    private var metadataSent = false
+
+    @Volatile
+    private var stateJson = "{}"
+
+    /** Sends progress to the page: twice a second when visible, every 5 s in the background. */
+    private val ticker = object : Runnable {
+        override fun run() {
+            val c = controller
+            if (c != null && c.playWhenReady) emit("timeupdate")
+            main.postDelayed(this, if (activity.isVisible) 500L else 5000L)
+        }
+    }
+
+    fun onControllerReady(c: MediaController) {
+        controller = c
+        c.addListener(playerListener)
+        while (pending.isNotEmpty()) pending.removeFirst().invoke(c)
+        updateState()
+        main.removeCallbacks(ticker)
+        main.post(ticker)
+    }
+
+    fun release() {
+        main.removeCallbacks(ticker)
+        controller?.removeListener(playerListener)
+        controller = null
+    }
+
+    private fun withPlayer(block: (MediaController) -> Unit) {
+        main.post {
+            val c = controller
+            if (c != null) block(c) else pending.addLast(block)
+        }
+    }
+
+    // ------------------------------------------------------------------ called from the page
+
+    @JavascriptInterface
+    fun isAndroidApp(): Boolean = true
+
+    @JavascriptInterface
+    fun appVersion(): String = BuildConfig.VERSION_NAME
+
+    @JavascriptInterface
+    fun state(): String = stateJson
+
+    /** {url, meta:{title, artist, album, artwork}, next:{url, meta}|null} — loads paused. */
+    @JavascriptInterface
+    fun load(json: String) = withPlayer { c ->
+        val o = JSONObject(json)
+        val items = mutableListOf(mediaItem(o))
+        o.optJSONObject("next")?.let { items.add(mediaItem(it)) }
+        metadataSent = false
+        c.playWhenReady = false
+        c.setMediaItems(items, 0, 0L)
+        c.prepare()
+    }
+
+    /** Replace whatever is queued after the current song with the page's next song (or nothing). */
+    @JavascriptInterface
+    fun setNext(json: String?) = withPlayer { c ->
+        if (c.mediaItemCount == 0) return@withPlayer
+        val idx = c.currentMediaItemIndex
+        if (c.mediaItemCount > idx + 1) c.removeMediaItems(idx + 1, c.mediaItemCount)
+        if (idx > 0) c.removeMediaItems(0, idx) // drop songs that already finished
+        if (!json.isNullOrBlank() && json != "null") c.addMediaItem(mediaItem(JSONObject(json)))
+    }
+
+    @JavascriptInterface
+    fun play() = withPlayer { c ->
+        if (c.playbackState == Player.STATE_IDLE) c.prepare()
+        c.play()
+    }
+
+    @JavascriptInterface
+    fun pause() = withPlayer { it.pause() }
+
+    @JavascriptInterface
+    fun seek(seconds: Double) = withPlayer { it.seekTo((seconds * 1000).toLong().coerceAtLeast(0)) }
+
+    @JavascriptInterface
+    fun setVolume(volume: Double) = withPlayer { it.volume = volume.toFloat().coerceIn(0f, 1f) }
+
+    @JavascriptInterface
+    fun setRate(rate: Double) = withPlayer { it.setPlaybackSpeed(rate.toFloat().coerceIn(0.5f, 3f)) }
+
+    @JavascriptInterface
+    fun stop() = withPlayer { it.stop(); it.clearMediaItems() }
+
+    @JavascriptInterface
+    fun checkForUpdates() {
+        main.post { Updater.check(activity, manual = true) }
+    }
+
+    @JavascriptInterface
+    fun changeServer() {
+        main.post { activity.changeServer() }
+    }
+
+    // ------------------------------------------------------------------ player -> page
+
+    private val playerListener = object : Player.Listener {
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            emit(if (playWhenReady) "play" else "pause")
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            when (playbackState) {
+                Player.STATE_READY -> if (!metadataSent) {
+                    metadataSent = true
+                    emit("loadedmetadata")
+                }
+                Player.STATE_ENDED -> emit("ended")
+                else -> updateState()
+            }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+            ) {
+                metadataSent = true
+                emit("advanced")
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            emit("error")
+        }
+    }
+
+    /** Must be called on the main thread. */
+    fun emit(type: String) {
+        updateState()
+        activity.webView?.evaluateJavascript(
+            "window.__wsNative&&window.__wsNative.emit(${JSONObject.quote(type)},$stateJson)", null
+        )
+    }
+
+    private fun updateState() {
+        val c = controller ?: return
+        val dur = c.duration
+        stateJson = JSONObject()
+            .put("src", c.currentMediaItem?.mediaId ?: "")
+            .put("pos", c.currentPosition / 1000.0)
+            .put("dur", if (dur == C.TIME_UNSET) -1.0 else dur / 1000.0)
+            .put("paused", !c.playWhenReady)
+            .put("buffering", c.playbackState == Player.STATE_BUFFERING)
+            .toString()
+    }
+
+    private fun mediaItem(o: JSONObject): MediaItem {
+        val url = o.getString("url")
+        val meta = o.optJSONObject("meta") ?: JSONObject()
+        val md = MediaMetadata.Builder()
+            .setTitle(meta.optString("title").ifEmpty { null })
+            .setArtist(meta.optString("artist").ifEmpty { null })
+            .setAlbumTitle(meta.optString("album").ifEmpty { null })
+        meta.optString("artwork").ifEmpty { null }?.let { md.setArtworkUri(Uri.parse(activity.authorize(it))) }
+        return MediaItem.Builder()
+            .setMediaId(url)
+            .setUri(activity.authorize(url))
+            .setMediaMetadata(md.build())
+            .build()
+    }
+}

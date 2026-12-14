@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Two record spines and a record standing on a walnut plank (same art as the web icon). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:translateX="24" android:translateY="24" android:scaleX="0.9375" android:scaleY="0.9375">
+        <path android:fillColor="#8A4630" android:pathData="M9,17h7v31h-7z" />
+        <path android:fillColor="#3F5A55" android:pathData="M17.5,12h8v36h-8z" />
+        <path android:fillColor="#201A15" android:pathData="M23,31a17,17 0,1 0,34 0a17,17 0,1 0,-34 0z" />
+        <path android:fillColor="#00000000" android:strokeColor="#3D3228" android:strokeWidth="0.8"
+            android:pathData="M27.5,31a12.5,12.5 0,1 0,25 0a12.5,12.5 0,1 0,-25 0z" />
+        <path android:fillColor="#D4A657" android:pathData="M34,31a6,6 0,1 0,12 0a6,6 0,1 0,-12 0z" />
+        <path android:fillColor="#1C1712" android:pathData="M38.8,31a1.2,1.2 0,1 0,2.4 0a1.2,1.2 0,1 0,-2.4 0z" />
+        <path android:fillColor="#7A5B3D" android:pathData="M6,48h52v6h-52z" />
+    </group>
+</vector>
