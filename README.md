@@ -23,7 +23,9 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - Wrong match? Open the album's **⋯** menu (admins) to search all sources and pick the right release, or paste a link from MusicBrainz, Deezer, Apple Music or YouTube Music. You can also look it up again or keep your own file tags.
 
 **Podcasts**
-- Search the Apple Podcasts directory, or paste any RSS feed URL
+- Search Apple Podcasts, YouTube's podcasts and (with a free key) [Podcast Index](https://podcastindex.org), all from one box
+- **Discover:** browse the top shows in each category (Comedy, News, True Crime, Sports…) from Apple's charts
+- Paste any RSS feed, Apple Podcasts link, or **YouTube channel or playlist link** to subscribe. YouTube channels are followed like podcasts: new long-form videos (not Shorts) show up as episodes and play as audio only, pulled with [yt-dlp](https://github.com/yt-dlp/yt-dlp)
 - Feeds are refreshed automatically, and new episodes appear on Home
 - Remembers where you stopped each episode, has a "Continue listening" row and played/unplayed marks
 - Playback speed control (0.75×–2×)
@@ -112,6 +114,9 @@ All configuration is done with environment variables.
 | `METADATA_SOURCES` | `musicbrainz,deezer,itunes,youtube` | Info sources, tried in this order. Remove any you don't want. YouTube Music uses the unofficial [ytmusicapi](https://github.com/sigma67/ytmusicapi) library and can break if YouTube changes its site; the others are official public APIs. None of them need an account or key. |
 | `ARTIST_INFO` | `true` | Artist photos and bios from Wikidata/Wikipedia |
 | `WIKI_LANG` | `en` | Wikipedia language for artist bios |
+| `PODCAST_COUNTRY` | `us` | Country for Apple's podcast directory and charts |
+| `PODCASTINDEX_KEY`, `PODCASTINDEX_SECRET` | – | Optional: search [Podcast Index](https://podcastindex.org) too (millions of independent shows). Get a free key at [api.podcastindex.org](https://api.podcastindex.org). |
+| `YOUTUBE_PODCASTS` | `true` | Follow YouTube channels and playlists as podcasts. The Docker image is rebuilt weekly so yt-dlp keeps up with YouTube changes. |
 | `ACOUSTID_API_KEY` | – | Optional: identifies untagged songs by their sound. Get a free key at [acoustid.org](https://acoustid.org/new-application). The Docker image already includes `fpcalc`. |
 
 **About the first lookup:** MusicBrainz allows about one request per second, and each album takes 2–3 requests. A library of 1,000 albums takes roughly an hour the first time. After that, only new music is looked up. Progress is shown under **Settings → Online music info**, and you can keep listening while it runs.

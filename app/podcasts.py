@@ -10,10 +10,10 @@ import time
 import feedparser
 import httpx
 
-from . import config, db
+from . import config, db, podcast_sources as ps
 
 log = logging.getLogger("waveshelf.podcasts")
-UA = {"User-Agent": "Waveshelf/1.0 (self-hosted podcast player)"}
+UA = ps.UA
 _refresh_lock = threading.Lock()
 _downloads: set[int] = set()
 
@@ -60,8 +60,51 @@ def _audio(entry):
     return None, None
 
 
+def _youtube_entries(parsed) -> list[tuple]:
+    """YouTube channel/playlist feed -> episode rows (Shorts skipped). Audio is fetched with yt-dlp on play."""
+    out = []
+    for e in parsed.entries:
+        vid = e.get("yt_videoid")
+        if not vid or "/shorts/" in (e.get("link") or ""):
+            continue
+        pub = e.get("published_parsed") or e.get("updated_parsed")
+        out.append((f"yt:{vid}", e.get("title") or "Untitled video", _clean(e.get("summary")), f"ytdl:{vid}",
+                    "audio/mp4", calendar.timegm(pub) if pub else None, None,
+                    f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg"))
+    return out
+
+
+def _rss_entries(parsed) -> list[tuple]:
+    out = []
+    for e in parsed.entries:
+        url, mime = _audio(e)
+        if not url:
+            continue
+        pub = e.get("published_parsed") or e.get("updated_parsed")
+        img = (e.get("image") or {}).get("href") if isinstance(e.get("image"), dict) else None
+        out.append((e.get("id") or url, e.get("title") or "Untitled episode",
+                    _clean(e.get("summary") or e.get("description")), url, mime,
+                    calendar.timegm(pub) if pub else None, _duration(e.get("itunes_duration")), img))
+    return out
+
+
+def _save_episodes(conn, podcast_id: int, rows: list[tuple]) -> int:
+    new = 0
+    for guid, title, desc, url, mime, pub_ts, duration, img in rows:
+        values = (title, desc, url, mime, pub_ts, duration, img)
+        cur = conn.execute("INSERT OR IGNORE INTO episodes(title,description,audio_url,mime,pub_date,duration,"
+                           "image_url,podcast_id,guid) VALUES(?,?,?,?,?,?,?,?,?)", values + (podcast_id, guid))
+        if cur.rowcount:
+            new += 1
+        else:
+            conn.execute("UPDATE episodes SET title=?,description=COALESCE(NULLIF(?,''),description),audio_url=?,mime=?,"
+                         "pub_date=COALESCE(?,pub_date),duration=COALESCE(?,duration),image_url=? "
+                         "WHERE podcast_id=? AND guid=?", values + (podcast_id, guid))
+    return new
+
+
 def refresh(conn, podcast_id: int, parsed=None) -> int:
-    row = conn.execute("SELECT feed_url FROM podcasts WHERE id=?", (podcast_id,)).fetchone()
+    row = conn.execute("SELECT feed_url, kind FROM podcasts WHERE id=?", (podcast_id,)).fetchone()
     if not row:
         return 0
     try:
@@ -71,48 +114,74 @@ def refresh(conn, podcast_id: int, parsed=None) -> int:
                      (str(exc), int(time.time()), podcast_id))
         raise
     feed = parsed.feed
+    youtube = row["kind"] == "youtube"
     image = None
     for key in ("image", "itunes_image"):
         val = feed.get(key)
         if isinstance(val, dict) and val.get("href"):
             image = val["href"]
             break
-    conn.execute("UPDATE podcasts SET title=?, author=?, description=?, image_url=COALESCE(?, image_url), link=?, "
-                 "last_refresh=?, last_error=NULL WHERE id=?",
-                 (feed.get("title") or row["feed_url"], feed.get("author") or feed.get("itunes_author"),
-                  _clean(feed.get("summary") or feed.get("subtitle"), 4000), image, feed.get("link"),
-                  int(time.time()), podcast_id))
-    new = 0
-    for e in parsed.entries:
-        url, mime = _audio(e)
-        if not url:
-            continue
-        guid = e.get("id") or url
-        pub = e.get("published_parsed") or e.get("updated_parsed")
-        pub_ts = calendar.timegm(pub) if pub else None
-        img = (e.get("image") or {}).get("href") if isinstance(e.get("image"), dict) else None
-        values = (e.get("title") or "Untitled episode", _clean(e.get("summary") or e.get("description")),
-                  url, mime, pub_ts, _duration(e.get("itunes_duration")), img)
-        cur = conn.execute("INSERT OR IGNORE INTO episodes(title,description,audio_url,mime,pub_date,duration,"
-                           "image_url,podcast_id,guid) VALUES(?,?,?,?,?,?,?,?,?)", values + (podcast_id, guid))
-        if cur.rowcount:
-            new += 1
-        else:
-            conn.execute("UPDATE episodes SET title=?,description=?,audio_url=?,mime=?,pub_date=?,"
-                         "duration=COALESCE(?,duration),image_url=? WHERE podcast_id=? AND guid=?",
-                         values + (podcast_id, guid))
-    return new
+    conn.execute("UPDATE podcasts SET title=COALESCE(?, title), author=COALESCE(?, author), "
+                 "description=COALESCE(NULLIF(?, ''), description), image_url=COALESCE(?, image_url), "
+                 "link=COALESCE(?, link), last_refresh=?, last_error=NULL WHERE id=?",
+                 (feed.get("title"), feed.get("author") or feed.get("itunes_author"),
+                  _clean(feed.get("summary") or feed.get("subtitle"), 4000), image,
+                  None if youtube else feed.get("link"), int(time.time()), podcast_id))
+    return _save_episodes(conn, podcast_id, _youtube_entries(parsed) if youtube else _rss_entries(parsed))
 
 
-def add(conn, feed_url: str) -> int:
-    feed_url = feed_url.strip()
+def resolve(text: str) -> dict:
+    """What the user typed or picked -> {feed_url, kind, directory_id, title, image_url, link}.
+    Accepts RSS feed links, Apple Podcasts links/IDs, YouTube channel/playlist links and YouTube podcasts."""
+    t = text.strip()
+    m = re.match(r"^apple:(\d+)$", t) or re.search(r"podcasts\.apple\.com/.*?/?id(\d{5,})", t)
+    if m:
+        return {"feed_url": ps.apple_feed(m.group(1)), "kind": "rss", "directory_id": f"apple:{m.group(1)}"}
+    m = re.match(r"^yt:([\w-]+)$", t)
+    if m:
+        return {"feed_url": f"{ps.YT_FEED}?playlist_id={m.group(1)}", "kind": "youtube", "directory_id": t,
+                "link": f"https://www.youtube.com/playlist?list={m.group(1)}"}
+    if ps.is_youtube_feed(t):
+        return {"feed_url": t, "kind": "youtube"}
+    if ps.is_youtube(t):
+        info = ps.youtube_resolve(t)
+        return {"feed_url": info["feed_url"], "kind": "youtube", "title": info.get("title"),
+                "image_url": info.get("image_url"), "link": info.get("page_url")}
+    if "://" not in t:
+        t = "https://" + t
+    return {"feed_url": t, "kind": "rss", "directory_id": None}
+
+
+def add(conn, text: str, directory_id: str | None = None) -> tuple[int, bool]:
+    """Find or create the podcast. Returns (podcast id, created now)."""
+    info = resolve(text)
+    feed_url = info["feed_url"]
     row = conn.execute("SELECT id FROM podcasts WHERE feed_url=?", (feed_url,)).fetchone()
     if row:
-        return row["id"]
+        return row["id"], False
+    if info["kind"] == "youtube" and not config.YOUTUBE_PODCASTS:
+        raise ValueError("YouTube podcasts are turned off on this server (YOUTUBE_PODCASTS=false)")
     parsed = fetch(feed_url)  # validate before saving
-    pid = conn.execute("INSERT INTO podcasts(feed_url) VALUES(?)", (feed_url,)).lastrowid
+    pid = conn.execute("INSERT INTO podcasts(feed_url, kind, directory_id, title, image_url, link) VALUES(?,?,?,?,?,?)",
+                       (feed_url, info["kind"], directory_id or info.get("directory_id"), info.get("title"),
+                        info.get("image_url"), info.get("link"))).lastrowid
     refresh(conn, pid, parsed)
-    return pid
+    return pid, True
+
+
+def backfill_youtube(podcast_id: int) -> None:
+    """A YouTube feed only lists the newest 15 videos; add older long-form videos too (runs in the background)."""
+    with db.session() as conn:
+        row = conn.execute("SELECT feed_url, kind FROM podcasts WHERE id=?", (podcast_id,)).fetchone()
+    if not row or row["kind"] != "youtube":
+        return
+    videos = ps.youtube_backfill(row["feed_url"])
+    rows = [(f"yt:{v['id']}", v.get("title") or "Untitled video", _clean(v.get("description")), f"ytdl:{v['id']}",
+             "audio/mp4", v.get("timestamp"), v.get("duration"), f"https://i.ytimg.com/vi/{v['id']}/mqdefault.jpg")
+            for v in videos]
+    with db.session() as conn:
+        added = _save_episodes(conn, podcast_id, rows)
+    log.info("Added %d older videos to YouTube podcast %s", added, podcast_id)
 
 
 def refresh_all() -> None:
@@ -134,19 +203,6 @@ def refresh_all() -> None:
         _refresh_lock.release()
 
 
-def search_directory(term: str) -> list[dict]:
-    r = httpx.get("https://itunes.apple.com/search", params={"media": "podcast", "term": term, "limit": 25},
-                  headers=UA, timeout=20)
-    r.raise_for_status()
-    out = []
-    for item in r.json().get("results", []):
-        if item.get("feedUrl"):
-            out.append({"title": item.get("collectionName"), "author": item.get("artistName"),
-                        "feed_url": item["feedUrl"], "image_url": item.get("artworkUrl600") or item.get("artworkUrl100"),
-                        "genre": item.get("primaryGenreName"), "episodes": item.get("trackCount")})
-    return out
-
-
 _EXT = {"audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a",
         "audio/aac": ".aac", "audio/ogg": ".ogg", "audio/opus": ".opus", "video/mp4": ".mp4"}
 
@@ -158,6 +214,13 @@ def _download(episode_id: int) -> None:
             conn.execute("UPDATE episodes SET download_status='downloading' WHERE id=?", (episode_id,))
         folder = os.path.join(config.PODCAST_DIR, str(ep["podcast_id"]))
         os.makedirs(folder, exist_ok=True)
+        if ep["audio_url"].startswith("ytdl:"):
+            path = ps.youtube_download(ep["audio_url"][5:], os.path.join(folder, str(episode_id)))
+            mime = "audio/mp4" if path.endswith(".m4a") else "audio/webm"
+            with db.session() as conn:
+                conn.execute("UPDATE episodes SET local_path=?, mime=?, download_status='done' WHERE id=?",
+                             (path, mime, episode_id))
+            return
         ext = _EXT.get((ep["mime"] or "").split(";")[0]) or os.path.splitext(ep["audio_url"].split("?")[0])[1] or ".mp3"
         path = os.path.join(folder, f"{episode_id}{ext}")
         tmp = path + ".part"

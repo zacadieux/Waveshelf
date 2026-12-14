@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import auth, config, db, images, metadata, podcasts, scanner
+from . import auth, config, db, images, metadata, podcast_sources, podcasts, scanner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -623,7 +623,8 @@ def reorder_playlist(pid: int, body: EntryOrder, user=Depends(current_user)):
 
 # ---------------------------------------------------------------- podcasts
 class FeedIn(BaseModel):
-    feed_url: str
+    feed_url: str  # an RSS link, Apple Podcasts link, YouTube channel/playlist link, or "apple:<id>" / "yt:<playlist>"
+    directory_id: str | None = None
 
 
 class Progress(BaseModel):
@@ -646,28 +647,53 @@ def my_podcasts(user=Depends(current_user)):
             "ORDER BY e.pub_date DESC LIMIT 30", (user["id"], user["id"])))
         in_progress = rows(conn.execute(
             EPISODE_SQL + " WHERE ep.position > 30 AND ep.completed = 0 ORDER BY ep.updated DESC LIMIT 10", (user["id"],)))
-    return {"podcasts": pods, "latest": latest, "in_progress": in_progress}
+    return {"podcasts": pods, "latest": latest, "in_progress": in_progress,
+            "sources": {"apple": True, "podcastindex": podcast_sources.podcastindex_enabled(),
+                        "youtube": config.YOUTUBE_PODCASTS}}
+
+
+def _mark_subscribed(user_id: int, shows: list[dict]) -> list[dict]:
+    with db.session() as conn:
+        mine = conn.execute("SELECT p.feed_url, p.directory_id FROM podcasts p JOIN subscriptions s ON s.podcast_id=p.id "
+                            "WHERE s.user_id=?", (user_id,)).fetchall()
+    feeds = {r["feed_url"] for r in mine}
+    dirs = {r["directory_id"] for r in mine if r["directory_id"]}
+    for show in shows:
+        show["subscribed"] = show.get("feed_url") in feeds or show.get("directory_id") in dirs
+    return shows
 
 
 @app.get("/api/podcasts/search")
 def podcast_search(q: str, user=Depends(current_user)):
     try:
-        return podcasts.search_directory(q)
+        return _mark_subscribed(user["id"], podcast_sources.search(q))
     except Exception as exc:
         raise HTTPException(502, f"Podcast directory search failed: {exc}")
+
+
+@app.get("/api/podcasts/discover")
+def podcast_discover(genre: str = "", user=Depends(current_user)):
+    try:
+        data = podcast_sources.discover(genre)
+    except Exception as exc:
+        raise HTTPException(502, f"Couldn't load podcast charts: {exc}")
+    data["shows"] = _mark_subscribed(user["id"], data["shows"])
+    return data
 
 
 @app.post("/api/podcasts")
 def subscribe(body: FeedIn, user=Depends(current_user)):
     try:
         with db.session() as conn:
-            pid = podcasts.add(conn, body.feed_url)
+            pid, created = podcasts.add(conn, body.feed_url, body.directory_id)
             conn.execute("INSERT OR IGNORE INTO subscriptions(user_id,podcast_id,created) VALUES(?,?,?)",
                          (user["id"], pid, int(time.time())))
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(400, f"Couldn't add that feed: {exc}")
+        raise HTTPException(400, f"Couldn't add that podcast: {exc}")
+    if created:
+        threading.Thread(target=podcasts.backfill_youtube, args=(pid,), daemon=True).start()
     return {"id": pid}
 
 
@@ -715,14 +741,29 @@ async def stream_episode(eid: int, request: Request, user=Depends(current_user))
         raise HTTPException(404, "Episode not found")
     if e["local_path"] and os.path.exists(e["local_path"]):
         return range_file(request, e["local_path"], (e["mime"] or "audio/mpeg").split(";")[0])
+    if e["audio_url"].startswith("ytdl:"):
+        # YouTube: find the audio stream with yt-dlp, then relay it (YouTube links only work from the server).
+        try:
+            src = await asyncio.to_thread(podcast_sources.youtube_audio, e["audio_url"][5:])
+        except Exception as exc:
+            raise HTTPException(502, f"YouTube wouldn't give the audio for this video: {exc}")
+        if src.get("duration"):
+            with db.session() as conn:
+                conn.execute("UPDATE episodes SET duration=? WHERE id=? AND duration IS NULL", (src["duration"], eid))
+        return await _relay(src["url"], request, src.get("headers"), src.get("mime"))
     if e["audio_url"].startswith("https://"):
         return RedirectResponse(e["audio_url"])
     # Plain-http feeds get proxied so HTTPS pages don't block them as mixed content.
+    return await _relay(e["audio_url"], request)
+
+
+async def _relay(url: str, request: Request, extra_headers: dict | None = None, mime: str | None = None):
+    """Stream a remote file through the server, passing byte ranges so seeking works."""
     client = httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(30, read=None))
-    headers = {**podcasts.UA}
+    headers = {**podcasts.UA, **(extra_headers or {})}
     if request.headers.get("range"):
         headers["Range"] = request.headers["range"]
-    upstream = await client.send(client.build_request("GET", e["audio_url"], headers=headers), stream=True)
+    upstream = await client.send(client.build_request("GET", url, headers=headers), stream=True)
     passthrough = {k: v for k, v in upstream.headers.items()
                    if k.lower() in ("content-length", "content-range", "accept-ranges")}
 
@@ -734,8 +775,11 @@ async def stream_episode(eid: int, request: Request, user=Depends(current_user))
             await upstream.aclose()
             await client.aclose()
 
+    ctype = upstream.headers.get("content-type", "")
+    if mime and (not ctype or ctype.startswith(("video/", "application/octet"))):
+        ctype = mime  # YouTube labels audio-only streams as video
     return StreamingResponse(body(), status_code=upstream.status_code, headers=passthrough,
-                             media_type=upstream.headers.get("content-type", "audio/mpeg"))
+                             media_type=ctype or "audio/mpeg")
 
 
 @app.put("/api/episodes/{eid}/progress")

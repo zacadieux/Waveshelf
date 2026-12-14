@@ -8,6 +8,8 @@ on:
     branches: [main]
     paths: ["app/**", "Dockerfile", "requirements.txt", "docker-compose.yml", ".github/workflows/docker.yml"]
     tags: ["v*"]
+  schedule:
+    - cron: "17 6 * * 1"   # weekly rebuild: picks up yt-dlp fixes so YouTube podcasts keep working
   workflow_dispatch:
 
 permissions:

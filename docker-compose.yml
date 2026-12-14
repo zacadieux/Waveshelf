@@ -29,5 +29,8 @@ services:
       - METADATA_SOURCES=musicbrainz,deezer,itunes,youtube   # tried in this order; remove any you don't want
       - FETCH_COVERS=missing        # online album art: missing | always | never
       - ARTIST_INFO=true            # artist photos + bios
+      - YOUTUBE_PODCASTS=true       # follow YouTube channels/playlists as podcasts
+      # - PODCASTINDEX_KEY=xxxx     # optional: also search Podcast Index (free key: api.podcastindex.org)
+      # - PODCASTINDEX_SECRET=xxxx
       # - ACOUSTID_API_KEY=xxxx     # optional: recognise untagged files by sound (free key: acoustid.org/new-application)
       - TZ=America/New_York

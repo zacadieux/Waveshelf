@@ -45,4 +45,11 @@ METADATA_SOURCES = _list(os.environ.get("METADATA_SOURCES") or "musicbrainz,deez
 # Optional: identify untagged files by their sound (free key from https://acoustid.org/new-application).
 ACOUSTID_API_KEY = (os.environ.get("ACOUSTID_API_KEY") or "").strip()
 
+# Podcasts: country for Apple's directory and charts, optional Podcast Index key (free: https://api.podcastindex.org),
+# and following YouTube channels/playlists as podcasts (audio pulled with yt-dlp).
+PODCAST_COUNTRY = (os.environ.get("PODCAST_COUNTRY") or "us").strip().lower()
+PODCASTINDEX_KEY = (os.environ.get("PODCASTINDEX_KEY") or "").strip()
+PODCASTINDEX_SECRET = (os.environ.get("PODCASTINDEX_SECRET") or "").strip()
+YOUTUBE_PODCASTS = _bool(os.environ.get("YOUTUBE_PODCASTS"), True)
+
 APP_NAME = os.environ.get("APP_NAME", "Waveshelf")

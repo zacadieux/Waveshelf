@@ -964,16 +964,22 @@ const views = {
     setGradient('#3a2a1c');
     const d = await api('/podcasts');
     const q = params.get('q') || '';
+    const src = d.sources || {};
+    const searched = ['Apple Podcasts', src.youtube && 'YouTube', src.podcastindex && 'Podcast Index'].filter(Boolean);
+    const tip = !src.podcastindex && S.me.is_admin
+      ? ' Add a free <a href="https://api.podcastindex.org" target="_blank" rel="noopener"><u>Podcast Index key</u></a> to search millions of independent shows too.' : '';
+    const discover = '<h2 class="sec">Discover</h2><div id="discover"><p class="muted">Loading the charts…</p></div>';
     return `<h1 class="page">Podcasts</h1>
       <div class="panel" style="max-width:none"><form id="pod-search" class="form-row">
-        <input class="field" name="q" value="${esc(q)}" placeholder="Search for a podcast, or paste an RSS feed URL">
+        <input class="field" name="q" value="${esc(q)}" placeholder="Search podcasts, or paste an RSS, Apple Podcasts or YouTube link">
         <button class="btn primary">Search</button>
         ${d.podcasts.length ? '<button type="button" class="btn" id="pod-refresh-all">Check for new episodes</button>' : ''}</form>
+        <p class="hint" style="margin:2px 0 0">Searches ${searched.join(', ').replace(/, ([^,]*)$/, ' and $1')}. A YouTube channel or playlist link is followed like a podcast.${tip}</p>
         <div id="pod-results"></div></div>
       ${d.in_progress.length ? `<h2 class="sec">Continue listening</h2><div class="episodes">${d.in_progress.map(e => episodeRow(e, { showPodcast: true, compact: true })).join('')}</div>` : ''}
-      ${d.podcasts.length ? `<h2 class="sec">Your shows</h2><div class="grid">${d.podcasts.map(podcastCard).join('')}</div>` :
-        '<div class="empty"><h3>No podcasts yet</h3><p>Search above to find shows, or paste an RSS feed URL to subscribe.</p></div>'}
-      ${d.latest.length ? `<h2 class="sec">Latest episodes</h2><div class="episodes">${d.latest.map(e => episodeRow(e, { showPodcast: true })).join('')}</div>` : ''}`;
+      ${d.podcasts.length ? `<h2 class="sec">Your shows</h2><div class="grid">${d.podcasts.map(podcastCard).join('')}</div>` : discover}
+      ${d.latest.length ? `<h2 class="sec">Latest episodes</h2><div class="episodes">${d.latest.map(e => episodeRow(e, { showPodcast: true })).join('')}</div>` : ''}
+      ${d.podcasts.length ? discover : ''}`;
   },
 
   async podcast(params, id) {
@@ -981,15 +987,16 @@ const views = {
     gradientFromImage(coverUrl.podcast(p.id));
     const unplayed = p.episodes.filter(e => !e.completed);
     const listId = registerList(unplayed.slice().reverse().map(episodeItem));
+    const yt = p.kind === 'youtube';
     return `${hero(p.image_url || coverUrl.podcast(p.id), p.title,
-      `<p class="meta">Podcast${p.author ? ` by ${esc(p.author)}` : ''}</p>
+      `<p class="meta">${yt ? 'YouTube channel, followed as a podcast' : `Podcast${p.author ? ` by ${esc(p.author)}` : ''}`}</p>
        ${p.description ? `<p class="desc">${esc(p.description)}</p>` : ''}
        <p class="meta-sub">${plural(p.episodes.length, 'episode')}${p.last_refresh ? `. Checked for new ones ${fmtDate(p.last_refresh)}` : ''}</p>`, { vinyl: false })}
       <div class="actions">
         ${p.subscribed ? `<button class="btn" id="pod-unsub" data-id="${p.id}">Unsubscribe</button>` : `<button class="btn primary" id="pod-sub" data-url="${esc(p.feed_url)}">Subscribe</button>`}
         <button class="btn" id="pod-refresh" data-id="${p.id}">Refresh</button>
         ${unplayed.length > 1 ? `<button class="btn" data-act="play-list" data-list="${listId}" title="Oldest unplayed first">Play unplayed in order</button>` : ''}
-        ${p.link ? `<a class="btn" href="${esc(p.link)}" target="_blank" rel="noopener">Website ↗</a>` : ''}
+        ${p.link ? `<a class="btn" href="${esc(p.link)}" target="_blank" rel="noopener">${yt ? 'YouTube' : 'Website'} ↗</a>` : ''}
         ${p.last_error ? `<span class="error">Last refresh failed: ${esc(p.last_error)}</span>` : ''}</div>
       <div class="episodes">${p.episodes.map(e => episodeRow(e)).join('') || '<p class="muted">No episodes found in this feed.</p>'}</div>`;
   },
@@ -1189,27 +1196,58 @@ function fixMatchModal(a) {
   run();
 }
 
+function showCard(p, { badge = false } = {}) {
+  const target = p.feed_url || p.directory_id;
+  const action = p.subscribed ? '<span class="badge green">Subscribed</span>'
+    : `<button class="btn small primary" data-subscribe="${esc(target)}" data-dir="${esc(p.directory_id || '')}">Subscribe</button>`;
+  return `<div class="card show-card" title="${esc((p.description || '').slice(0, 300))}">
+    <div class="art"><img src="${esc(p.image_url || '/static/fallback.svg')}" alt="" loading="lazy"></div>
+    <div class="t ellipsis">${esc(p.title)}</div><div class="s"><span class="ellipsis">${esc(p.author || p.genre || '')}</span></div>
+    <div class="show-actions">${action}${badge ? `<span class="badge">${esc(p.source === 'Apple Podcasts' ? 'Apple' : p.source)}</span>` : ''}</div></div>`;
+}
+
+async function loadDiscover(genre = store.get('podGenre', '')) {
+  const box = $('#discover');
+  if (!box) return;
+  store.set('podGenre', genre);
+  try {
+    const d = await api('/podcasts/discover?genre=' + encodeURIComponent(genre));
+    if (!$('#discover')) return;
+    box.innerHTML = `<div class="tabs genre-chips">${d.genres.map(g => `<button class="chip small ${g.id === d.genre ? 'active' : ''}" data-genre="${g.id}">${esc(g.name)}</button>`).join('')}</div>
+      ${d.shows.length ? `<div class="grid">${d.shows.map(p => showCard(p)).join('')}</div><p class="hint">${esc(d.source)}.</p>`
+        : '<p class="muted">No chart for this category right now.</p>'}`;
+  } catch (e) { box.innerHTML = `<p class="muted">Couldn't load the charts (${esc(e.message)}). Search above instead.</p>`; }
+}
+
 function wirePodcasts() {
   const form = $('#pod-search');
   if (form) {
     const run = async q => {
       const out = $('#pod-results');
       if (!q) { out.innerHTML = ''; return; }
-      if (/^https?:\/\//i.test(q)) return subscribe(q);
+      // A link (RSS, Apple Podcasts, YouTube) subscribes straight away.
+      if (/^(https?:\/\/|www\.|youtube\.com|youtu\.be|podcasts\.apple\.com)/i.test(q)) return subscribe(q);
       out.innerHTML = '<p class="muted">Searching…</p>';
       try {
         const res = await api('/podcasts/search?q=' + encodeURIComponent(q));
-        out.innerHTML = res.length ? `<div class="grid" style="margin-top:14px">${res.map(p => `<div class="card"><div class="art"><img src="${esc(p.image_url)}" alt="" loading="lazy"></div>
-          <div class="t ellipsis">${esc(p.title)}</div><div class="s ellipsis">${esc(p.author)}</div>
-          <button class="btn small primary" style="margin-top:10px" data-subscribe="${esc(p.feed_url)}">Subscribe</button></div>`).join('')}</div>` : '<p class="muted">No podcasts found.</p>';
+        out.innerHTML = res.length ? `<div class="grid" style="margin-top:16px">${res.map(p => showCard(p, { badge: true })).join('')}</div>`
+          : '<p class="muted">No podcasts found. Try fewer words, or paste the show\'s RSS or YouTube link.</p>';
       } catch (e) { out.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
     };
     form.onsubmit = e => { e.preventDefault(); run(form.q.value.trim()); };
     if (form.q.value) run(form.q.value.trim());
-    $('#pod-results').onclick = e => { const b = e.target.closest('[data-subscribe]'); if (b) { b.disabled = true; b.textContent = 'Adding…'; subscribe(b.dataset.subscribe); } };
   }
+  // Subscribe buttons (search results and Discover) and category chips
+  const view = $('#view');
+  view.onclick = async e => {
+    const b = e.target.closest('[data-subscribe]');
+    if (b) { b.disabled = true; b.textContent = 'Adding…'; return subscribe(b.dataset.subscribe, b.dataset.dir || null); }
+    const g = e.target.closest('[data-genre]');
+    if (g) { $$('[data-genre]').forEach(x => x.classList.toggle('active', x === g)); loadDiscover(g.dataset.genre); }
+  };
+  if ($('#discover')) loadDiscover();
   const ra = $('#pod-refresh-all');
-  if (ra) ra.onclick = async () => { await api('/podcasts/refresh-all', { method: 'POST' }); toast('Checking feeds — new episodes will show up shortly'); setTimeout(route, 6000); };
+  if (ra) ra.onclick = async () => { await api('/podcasts/refresh-all', { method: 'POST' }); toast('Checking feeds. New episodes will show up shortly'); setTimeout(route, 6000); };
   const unsub = $('#pod-unsub');
   if (unsub) unsub.onclick = async () => { await api('/podcasts/' + unsub.dataset.id, { method: 'DELETE' }); toast('Unsubscribed'); location.hash = '#/podcasts'; };
   const sub = $('#pod-sub');
@@ -1217,10 +1255,12 @@ function wirePodcasts() {
   const rf = $('#pod-refresh');
   if (rf) rf.onclick = async () => { rf.disabled = true; rf.textContent = 'Refreshing…'; try { const r = await api(`/podcasts/${rf.dataset.id}/refresh`, { method: 'POST' }); toast(r.new ? `${plural(r.new, 'new episode')}` : 'No new episodes'); route(); } catch (e) { toast(e.message, true); rf.disabled = false; rf.textContent = 'Refresh'; } };
 }
-async function subscribe(url) {
+async function subscribe(target, directoryId = null) {
   toast('Adding podcast…');
-  try { const r = await api('/podcasts', { method: 'POST', body: { feed_url: url } }); location.hash = '#/podcast/' + r.id; }
-  catch (e) { toast(e.message, true); route(); }
+  try {
+    const r = await api('/podcasts', { method: 'POST', body: { feed_url: target, directory_id: directoryId } });
+    location.hash = '#/podcast/' + r.id;
+  } catch (e) { toast(e.message, true); route(); }
 }
 
 function wireSettings() {
@@ -1282,6 +1322,7 @@ async function route() {
   try {
     const html = await view(params, parts[1]);
     if (seq !== routeSeq) return;
+    $('#view').onclick = null; // page-specific handlers are set again by afterRender
     $('#view').innerHTML = html;
     bar.className = 'done';
     afterRender(name);

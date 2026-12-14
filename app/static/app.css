@@ -214,8 +214,13 @@ select, .field { background: var(--panel); border: 1px solid var(--grain); borde
 .ep.done .ep-title { color: var(--dust); }
 .bar { width: 90px; height: 4px; background: var(--grain); border-radius: 2px; overflow: hidden; display: inline-block; vertical-align: middle; }
 .bar i { display: block; height: 100%; background: var(--brass); }
-.badge { font-size: 12px; font-weight: 650; padding: 2px 8px; border-radius: 999px; background: var(--raised); color: var(--dust); }
+.badge { white-space: nowrap; font-size: 12px; font-weight: 650; padding: 2px 8px; border-radius: 999px; background: var(--raised); color: var(--dust); }
 .badge.green { background: var(--brass-soft); color: var(--brass); }
+.show-card { cursor: default; }
+.show-card:hover img { transform: none; }
+.show-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; min-height: 30px; }
+.genre-chips { margin-bottom: 26px; }
+.genre-chips .chip { cursor: pointer; }
 
 /* ---------------------------------------------------------- artist about, settings */
 .about { display: flex; gap: 28px; background: var(--panel); border: 1px solid var(--grain); border-radius: 16px; padding: 24px; max-width: 920px; align-items: flex-start; }
