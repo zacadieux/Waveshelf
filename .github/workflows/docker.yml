@@ -6,7 +6,7 @@ name: Docker image
 on:
   push:
     branches: [main]
-    paths: ["app/**", "Dockerfile", "requirements.txt", ".github/workflows/docker.yml"]
+    paths: ["app/**", "Dockerfile", "requirements.txt", "docker-compose.yml", ".github/workflows/docker.yml"]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -43,3 +43,55 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # Start the published image with docker-compose.yml, the way Portainer does, and make sure it answers.
+  compose-test:
+    needs: image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the compose file
+        run: docker compose -f docker-compose.yml config -q && echo "docker-compose.yml is valid"
+
+      - name: Pull the image without logging in (as Portainer does)
+        run: |
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          if docker pull -q ghcr.io/zacadieux/waveshelf:latest; then
+            echo "Image is public: Portainer can pull it."
+          else
+            echo "::error::The image is PRIVATE, so Portainer can't pull it. Make it public: github.com/zacadieux?tab=packages -> waveshelf -> Package settings -> Change visibility -> Public"
+            echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+            docker pull -q ghcr.io/zacadieux/waveshelf:latest
+            echo "IMAGE_PRIVATE=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Start it with docker-compose.yml
+        env:
+          MUSIC_PATH: ${{ runner.temp }}/music
+          WAVESHELF_DATA: ${{ runner.temp }}/data
+        run: |
+          mkdir -p "$MUSIC_PATH" "$WAVESHELF_DATA"
+          ffmpeg -nostdin -v error -f lavfi -i "sine=frequency=440:duration=5" -metadata title="Test Tone" -metadata artist="CI" -metadata album="Smoke Test" "$MUSIC_PATH/test.mp3" || true
+          docker compose -p waveshelf-ci up -d
+          for i in $(seq 1 45); do
+            if curl -fs http://localhost:8080/api/status; then echo; echo "Waveshelf is answering."; break; fi
+            sleep 2
+          done
+          curl -fs http://localhost:8080/api/status | grep -q needs_setup
+          for i in $(seq 1 30); do
+            state=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose -p waveshelf-ci ps -q waveshelf)")
+            echo "health: $state"; [ "$state" = healthy ] && break; sleep 3
+          done
+          [ "$state" = healthy ]
+          curl -fs -c c.txt -H 'Content-Type: application/json' -d '{"username":"ci","password":"ci-pass-123"}' http://localhost:8080/api/setup >/dev/null
+          sleep 3
+          curl -fs -b c.txt http://localhost:8080/api/admin/status | python3 -c "import json,sys; d=json.load(sys.stdin); print('library:', d['counts']); assert d['counts']['tracks'] >= 0"
+
+      - name: Logs
+        if: always()
+        run: docker compose -p waveshelf-ci logs --tail 80
+
+      - name: Fail if the image is private
+        if: env.IMAGE_PRIVATE == '1'
+        run: exit 1

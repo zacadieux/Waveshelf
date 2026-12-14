@@ -12,7 +12,7 @@ services:
   waveshelf:
     image: ghcr.io/zacadieux/waveshelf:latest
     # To build from source instead, replace the line above with:  build: .
-    container_name: waveshelf
+    # (No fixed container_name: a leftover container with the same name makes Portainer fail with a 500 error.)
     restart: unless-stopped
     ports:
       - "${WAVESHELF_PORT:-8080}:8080"
