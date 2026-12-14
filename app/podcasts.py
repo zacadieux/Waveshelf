@@ -16,6 +16,7 @@ log = logging.getLogger("waveshelf.podcasts")
 UA = ps.UA
 _refresh_lock = threading.Lock()
 _downloads: set[int] = set()
+_download_slots = threading.Semaphore(2)  # at most 2 episodes downloading at once
 
 
 def _clean(text: str | None, limit: int = 8000) -> str:
@@ -203,6 +204,11 @@ def refresh_all() -> None:
                 log.warning("Refresh failed for podcast %s: %s", pid, exc)
         with db.session() as conn:
             db.set_meta(conn, "last_podcast_refresh", int(time.time()))
+        for pid in ids:
+            try:
+                auto_manage(pid)
+            except Exception as exc:
+                log.warning("Auto-download failed for podcast %s: %s", pid, exc)
         try:
             cleanup_downloads()
         except Exception:
@@ -216,9 +222,16 @@ _EXT = {"audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/mp4": ".m4a", "audio/x
 
 
 def _download(episode_id: int) -> None:
+    with _download_slots:
+        _download_one(episode_id)
+
+
+def _download_one(episode_id: int) -> None:
     try:
         with db.session() as conn:
             ep = conn.execute("SELECT * FROM episodes WHERE id=?", (episode_id,)).fetchone()
+            if not ep or ep["download_status"] != "queued" or ep["local_path"]:
+                return  # cancelled while waiting (e.g. replaced by a newer episode), or already there
             conn.execute("UPDATE episodes SET download_status='downloading' WHERE id=?", (episode_id,))
         folder = os.path.join(config.PODCAST_DIR, str(ep["podcast_id"]))
         os.makedirs(folder, exist_ok=True)
@@ -248,7 +261,13 @@ def _download(episode_id: int) -> None:
         _downloads.discard(episode_id)
 
 
-def start_download(episode_id: int) -> None:
+def start_download(episode_id: int, auto: bool = False) -> None:
+    """Download an episode to the server. auto=True: started by auto-download, which may replace it later;
+    a download someone asks for by hand is never removed by auto-download."""
+    with db.session() as conn:
+        conn.execute("UPDATE episodes SET auto=?, download_status=CASE WHEN download_status='downloading' "
+                     "THEN download_status ELSE 'queued' END WHERE id=?",
+                     (1 if auto else 0, episode_id))
     if episode_id in _downloads:
         return
     _downloads.add(episode_id)
@@ -271,7 +290,10 @@ def cleanup_downloads() -> int:
     with db.session() as conn:
         ids = [r["id"] for r in conn.execute(
             """SELECT e.id FROM episodes e
-               WHERE e.local_path IS NOT NULL AND (
+               WHERE e.local_path IS NOT NULL
+               AND NOT (e.auto = 1 AND EXISTS (SELECT 1 FROM subscriptions s
+                                               WHERE s.podcast_id = e.podcast_id AND s.auto_download = 1))
+               AND (
                  NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.podcast_id = e.podcast_id)
                  OR (NOT EXISTS (SELECT 1 FROM subscriptions s
                                  LEFT JOIN episode_progress ep ON ep.episode_id = e.id AND ep.user_id = s.user_id
@@ -285,3 +307,51 @@ def cleanup_downloads() -> int:
     if ids:
         log.info("Removed %d finished podcast downloads", len(ids))
     return len(ids)
+
+
+def auto_manage(podcast_id: int) -> dict:
+    """Auto-download keeps up to PODCAST_AUTO_EPISODES episodes of a show on the server, like slots:
+      * turning it on fills the slots with the newest episodes not played yet;
+      * each newly released episode takes a slot: a played episode gives its slot up first (its download is
+        deleted), otherwise the oldest one in the slots;
+      * a played episode stays until a new episode comes out to replace it, and back episodes are never
+        pulled in to fill a slot. Episodes downloaded by hand are never touched."""
+    n = config.PODCAST_AUTO_EPISODES
+    with db.session() as conn:
+        users = [r[0] for r in conn.execute(
+            "SELECT user_id FROM subscriptions WHERE podcast_id=? AND auto_download=1", (podcast_id,))]
+        if not users:
+            return {"downloading": 0, "removed": 0, "slots": []}
+        marks = ",".join("?" * len(users))
+        eps = [dict(r) for r in conn.execute(
+            f"""SELECT e.id, e.local_path, e.download_status, e.auto,
+                      (SELECT COUNT(*) FROM episode_progress p WHERE p.episode_id = e.id AND p.completed = 1
+                       AND p.user_id IN ({marks})) AS played_by
+               FROM episodes e WHERE e.podcast_id=? ORDER BY e.pub_date DESC, e.id DESC""", (*users, podcast_id))]
+        for i, e in enumerate(eps):
+            e["i"], e["played"] = i, e["played_by"] >= len(users)
+        slots = [e for e in eps if e["auto"] and (e["local_path"] or e["download_status"] in ("queued", "downloading"))]
+        removed = []
+        if not slots:
+            take = [e for e in eps[:n] if not e["played"]]
+        else:
+            newest_kept = min(e["i"] for e in slots)
+            take = [e for e in eps[:newest_kept] if not e["played"]][:n]   # released since, newest first
+        for e in reversed(take):                                         # oldest new release first
+            if len(slots) >= n:
+                victim = max((x for x in slots if x["played"]), key=lambda x: x["i"], default=None) \
+                    or max(slots, key=lambda x: x["i"])                  # oldest played, else oldest
+                slots.remove(victim)
+                removed.append(victim)
+            slots.append(e)
+        for v in removed:
+            delete_download(conn, v["id"])
+            conn.execute("UPDATE episodes SET auto=0 WHERE id=?", (v["id"],))
+    downloading = 0
+    for e in slots:
+        if not e["local_path"] and e["download_status"] not in ("downloading",) and e["id"] not in _downloads:
+            start_download(e["id"], auto=True)
+            downloading += 1
+    if removed or downloading:
+        log.info("Auto-download for podcast %s: %d downloading, %d replaced", podcast_id, downloading, len(removed))
+    return {"downloading": downloading, "removed": len(removed), "slots": [e["id"] for e in slots]}

@@ -46,6 +46,8 @@ TRACK_COLUMNS = [
 ]
 ALBUM_COLUMNS = [("gaps_checked", "INTEGER")]
 PODCAST_COLUMNS = [("kind", "TEXT DEFAULT 'rss'"), ("directory_id", "TEXT")]
+SUBSCRIPTION_COLUMNS = [("auto_download", "INTEGER NOT NULL DEFAULT 0")]
+EPISODE_COLUMNS = [("auto", "INTEGER NOT NULL DEFAULT 0")]  # 1 = downloaded by auto-download (managed by it)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -349,7 +351,8 @@ def init() -> None:
         conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
         _migrate_v1(conn)
     conn.executescript(SCHEMA)
-    for table, cols in (("artists", ARTIST_COLUMNS), ("tracks", TRACK_COLUMNS), ("albums", ALBUM_COLUMNS), ("podcasts", PODCAST_COLUMNS)):  # columns added in later versions
+    for table, cols in (("artists", ARTIST_COLUMNS), ("tracks", TRACK_COLUMNS), ("albums", ALBUM_COLUMNS), ("podcasts", PODCAST_COLUMNS),
+                        ("subscriptions", SUBSCRIPTION_COLUMNS), ("episodes", EPISODE_COLUMNS)):  # columns added in later versions
         have = _columns(conn, table)
         for col, typ in cols:
             if col not in have:

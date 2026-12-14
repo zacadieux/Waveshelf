@@ -822,6 +822,7 @@ function episodeRow(e, { showPodcast = false, compact = false } = {}) {
       : e.duration ? fmtLong(e.duration) : '';
   const dl = e.downloaded ? `<button class="btn small" data-act="ep-undownload" data-id="${e.id}" title="Delete download">✓ Downloaded</button>`
     : e.download_status === 'downloading' ? '<span class="badge">Downloading…</span>'
+      : e.download_status === 'queued' ? '<span class="badge">Waiting to download…</span>'
       : `<button class="btn small" data-act="ep-download" data-id="${e.id}" title="Save to the server">↓ Download</button>`;
   return `<div class="ep ${compact ? 'compact' : ''} ${e.completed ? 'done' : ''}" data-ep="${e.id}">
     <img src="${esc(e.image_url || coverUrl.podcast(e.podcast_id))}" alt="" loading="lazy">
@@ -1156,6 +1157,9 @@ const views = {
         ${unplayed.length > 1 ? `<button class="btn" data-act="play-list" data-list="${listId}" title="Oldest unplayed first">Play unplayed in order</button>` : ''}
         ${p.link ? `<a class="btn" href="${esc(p.link)}" target="_blank" rel="noopener">${yt ? 'YouTube' : 'Website'} ↗</a>` : ''}
         ${p.last_error ? `<span class="error">Last refresh failed: ${esc(p.last_error)}</span>` : ''}</div>
+      ${p.subscribed ? `<label class="auto-dl" title="Keeps the ${p.auto_episodes} newest episodes on the server">
+        <input type="checkbox" id="pod-auto" data-id="${p.id}" ${p.auto_download ? 'checked' : ''}><span class="switch" aria-hidden="true"></span>
+        <span><b>Auto-download</b><br><small class="muted">Keeps the ${p.auto_episodes} newest episodes on the server. Each new episode takes the place of one you've played (or the oldest, if you're behind).</small></span></label>` : ''}
       <div class="episodes">${p.episodes.map(e => episodeRow(e)).join('') || '<p class="muted">No episodes found in this feed.</p>'}</div>`;
   },
 
@@ -1484,6 +1488,14 @@ function wirePodcasts() {
   if (unsub) unsub.onclick = async () => { await api('/podcasts/' + unsub.dataset.id, { method: 'DELETE' }); toast('Unsubscribed'); location.hash = '#/podcasts'; };
   const sub = $('#pod-sub');
   if (sub) sub.onclick = () => subscribe(sub.dataset.url);
+  const auto = $('#pod-auto');
+  if (auto) auto.onchange = async () => {
+    try {
+      await api(`/podcasts/${auto.dataset.id}/auto`, { method: 'PUT', body: { on: auto.checked } });
+      toast(auto.checked ? 'Auto-download on. Downloading the newest episodes…' : 'Auto-download off. Downloaded episodes stay until a week after they\'re played');
+      if (auto.checked) setTimeout(() => { if (location.hash.startsWith('#/podcast/')) route(); }, 2500);
+    } catch (e) { toast(e.message, true); auto.checked = !auto.checked; }
+  };
   const rf = $('#pod-refresh');
   if (rf) rf.onclick = async () => { rf.disabled = true; rf.textContent = 'Refreshing…'; try { const r = await api(`/podcasts/${rf.dataset.id}/refresh`, { method: 'POST' }); toast(r.new ? `${plural(r.new, 'new episode')}` : 'No new episodes'); route(); } catch (e) { toast(e.message, true); rf.disabled = false; rf.textContent = 'Refresh'; } };
 }

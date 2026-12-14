@@ -51,6 +51,8 @@ PODCAST_COUNTRY = (os.environ.get("PODCAST_COUNTRY") or "us").strip().lower()
 PODCASTINDEX_KEY = (os.environ.get("PODCASTINDEX_KEY") or "").strip()
 PODCASTINDEX_SECRET = (os.environ.get("PODCASTINDEX_SECRET") or "").strip()
 # Downloaded episodes are deleted this many days after everyone subscribed has finished them (0 = keep forever)
+# Shows with auto-download on keep this many of their newest episodes on the server
+PODCAST_AUTO_EPISODES = max(1, int(os.environ.get("PODCAST_AUTO_EPISODES", "2")))
 PODCAST_KEEP_DAYS = float(os.environ.get("PODCAST_KEEP_DAYS", "7"))
 # New releases from your artists: check every N hours, show releases from the last N days
 NEW_RELEASES = _bool(os.environ.get("NEW_RELEASES"), True)

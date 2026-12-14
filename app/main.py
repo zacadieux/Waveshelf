@@ -735,14 +735,33 @@ def subscribe(body: FeedIn, user=Depends(current_user)):
 @app.get("/api/podcasts/{pid}")
 def podcast(pid: int, user=Depends(current_user)):
     with db.session() as conn:
-        p = conn.execute("SELECT p.*, (s.user_id IS NOT NULL) AS subscribed FROM podcasts p LEFT JOIN subscriptions s "
+        p = conn.execute("SELECT p.*, (s.user_id IS NOT NULL) AS subscribed, COALESCE(s.auto_download, 0) AS auto_download "
+                         "FROM podcasts p LEFT JOIN subscriptions s "
                          "ON s.podcast_id=p.id AND s.user_id=? WHERE p.id=?", (user["id"], pid)).fetchone()
         if not p:
             raise HTTPException(404, "Podcast not found")
         eps = rows(conn.execute(EPISODE_SQL + " WHERE e.podcast_id=? ORDER BY e.pub_date DESC", (user["id"], pid)))
     out = dict(p)
     out["subscribed"] = bool(out["subscribed"])
+    out["auto_download"] = bool(out["auto_download"])
+    out["auto_episodes"] = config.PODCAST_AUTO_EPISODES
     return {**out, "episodes": eps}
+
+
+class AutoIn(BaseModel):
+    on: bool
+
+
+@app.put("/api/podcasts/{pid}/auto")
+def podcast_auto(pid: int, body: AutoIn, user=Depends(current_user)):
+    with db.session() as conn:
+        n = conn.execute("UPDATE subscriptions SET auto_download=? WHERE user_id=? AND podcast_id=?",
+                         (int(body.on), user["id"], pid)).rowcount
+    if not n:
+        raise HTTPException(400, "Subscribe to the show first")
+    if body.on:
+        threading.Thread(target=podcasts.auto_manage, args=(pid,), daemon=True).start()
+    return {"ok": True, "auto_download": body.on}
 
 
 @app.delete("/api/podcasts/{pid}")
@@ -759,6 +778,7 @@ def refresh_podcast(pid: int, user=Depends(current_user)):
             new = podcasts.refresh(conn, pid)
     except Exception as exc:
         raise HTTPException(502, f"Refresh failed: {exc}")
+    threading.Thread(target=podcasts.auto_manage, args=(pid,), daemon=True).start()
     return {"new": new}
 
 
