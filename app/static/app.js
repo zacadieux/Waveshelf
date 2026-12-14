@@ -977,7 +977,7 @@ async function metadataPanel() {
   return `<p class="muted" style="font-size:14px;margin-top:-6px">Albums are matched with <a href="https://musicbrainz.org" target="_blank" rel="noopener"><u>MusicBrainz</u></a> for proper titles, track numbers, years, release types and sorting. Missing artwork comes from the Cover Art Archive and artist photos and bios from Wikipedia. Your music files are never changed.</p>
     ${m.enabled ? '' : '<p class="error">Turned off (METADATA_LOOKUP=false).</p>'}
     <div class="stats"><div class="stat"><b>${n('matched') + n('manual')}</b><span>albums matched</span></div>
-      <div class="stat"><b>${n('pending')}</b><span>waiting</span></div><div class="stat"><b>${n('not_found') + n('error')}</b><span>not found</span></div>
+      <div class="stat"><b>${n('pending') + n('error')}</b><span>waiting</span></div><div class="stat"><b>${n('not_found')}</b><span>not found</span></div>
       <div class="stat"><b>${n('ignored')}</b><span>using file tags</span></div><div class="stat"><b>${m.artists_with_photos}</b><span>artist photos</span></div></div>
     <p class="muted" style="font-size:14px">${st.running ? `<b style="color:var(--text)">${esc(st.phase)}…</b> ${esc(st.current)} <br>${st.processed} done this run (MusicBrainz allows about 1 request per second, so a big library takes a while the first time).`
       : st.finished ? `Last run: ${new Date(st.finished * 1000).toLocaleString()}: ${st.processed ? `${st.matched} matched, ${st.not_found} not found` : 'nothing new to look up'}.` : total ? 'Runs automatically after each library scan.' : ''}

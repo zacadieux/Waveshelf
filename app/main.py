@@ -818,6 +818,8 @@ def _online(fn):
         return fn()
     except metadata.Offline as exc:
         raise HTTPException(502, f"Can't reach MusicBrainz from the server: {exc}")
+    except metadata.Throttled as exc:
+        raise HTTPException(503, f"{exc}. Wait a minute and try again.")
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 

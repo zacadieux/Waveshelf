@@ -42,13 +42,19 @@ _client = None
 _client_lock = threading.Lock()
 _rate_lock = threading.Lock()
 _last_call: dict[str, float] = {}
-_RATE = {"musicbrainz.org": 1.05, "api.acoustid.org": 0.34}
+# MusicBrainz allows ~1 request/second per IP; leave headroom for network jitter.
+_RATE = {"musicbrainz.org": 1.3, "api.acoustid.org": 0.34}
+_cooldown: dict[str, float] = {}  # host -> monotonic time before which we shouldn't call it
 _wake = threading.Event()
 _run_lock = threading.Lock()
 
 
 class Offline(Exception):
     """Network unreachable: stop this run, keep items pending."""
+
+
+class Throttled(Exception):
+    """A service asked us to slow down and kept doing so: pause this run, keep items pending, retry later."""
 
 
 # ------------------------------------------------------------------ http
@@ -63,31 +69,45 @@ def client() -> httpx.Client:
 def _throttle(host: str):
     gap = _RATE.get(host, 0.2)
     with _rate_lock:
-        wait = _last_call.get(host, 0) + gap - time.monotonic()
+        wait = max(_last_call.get(host, 0) + gap, _cooldown.get(host, 0)) - time.monotonic()
         if wait > 0:
             time.sleep(wait)
         _last_call[host] = time.monotonic()
 
 
+def _retry_after(r: httpx.Response, attempt: int) -> float:
+    try:
+        wait = float(r.headers.get("retry-after", "") or 0)
+    except ValueError:
+        wait = 0
+    return min(max(wait, 3 * 2 ** attempt), 60)  # 3, 6, 12, 24, 48 s, or what the server asks for
+
+
 def http_get(url: str, params=None, *, raw=False):
     host = httpx.URL(url).host
-    for attempt in range(4):
+    last = ""
+    for attempt in range(5):
         _throttle(host)
         try:
             r = client().get(url, params=params)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError) as exc:
             raise Offline(str(exc))
-        except httpx.TransportError:
-            time.sleep(2 * (attempt + 1))
+        except httpx.TransportError as exc:
+            last = str(exc)
+            time.sleep(3 * (attempt + 1))
             continue
         if r.status_code in (429, 502, 503, 504):
-            time.sleep(min(int(r.headers.get("retry-after", "0") or 0) or 2 ** (attempt + 1), 30))
+            wait = _retry_after(r, attempt)
+            last = f"HTTP {r.status_code}: " + " ".join(r.text.split())[:160]
+            log.info("%s asked us to slow down (%s); waiting %.0fs", host, last, wait)
+            with _rate_lock:
+                _cooldown[host] = time.monotonic() + wait
             continue
         if r.status_code == 404:
             return None
         r.raise_for_status()
         return r.content if raw else r.json()
-    raise RuntimeError(f"{host} kept refusing requests; try again later")
+    raise Throttled(f"{host} is busy and asked Waveshelf to slow down ({last or 'no details'})")
 
 
 def mb(path: str, **params):
@@ -374,7 +394,7 @@ def fetch_cover(album_id: int, release_id: str, group_id: str | None, force=Fals
             continue
         try:
             data = http_get(url, raw=True)
-        except Offline:
+        except (Offline, Throttled):
             raise
         except Exception as exc:
             log.debug("Cover fetch failed %s: %s", url, exc)
@@ -607,7 +627,7 @@ def process_artist(artist_id: int) -> str:
                     image_path = os.path.join(config.COVER_DIR, f"artist_{artist_id}.jpg")
                     with open(image_path, "wb") as fh:
                         fh.write(img)
-        except Offline:
+        except (Offline, Throttled):
             raise
         except Exception as exc:
             log.info("Artist info lookup partly failed for %s: %s", a["name"], exc)
@@ -654,9 +674,12 @@ def run_once(retry_failed=False):
             cutoff = 0 if retry_failed else int(time.time()) - RETRY_AFTER_DAYS * 86400
             conn.execute("UPDATE albums SET mb_status=NULL WHERE mb_status IN ('not_found','error') AND COALESCE(mb_checked,0)<=?",
                          (cutoff,))
+            # Errors are usually temporary (network hiccups), so they're retried on every run.
+            conn.execute("UPDATE albums SET mb_status=NULL WHERE mb_status='error'")
+            conn.execute("UPDATE tracks SET mb_status=NULL WHERE mb_status='error'")
+            conn.execute("UPDATE artists SET info_status=NULL WHERE info_status='error'")
             if retry_failed:
-                conn.execute("UPDATE tracks SET mb_status=NULL WHERE mb_status IN ('not_found','error')")
-                conn.execute("UPDATE artists SET info_status=NULL WHERE info_status='error'")
+                conn.execute("UPDATE tracks SET mb_status=NULL WHERE mb_status='not_found'")
         for kind, fn, phase in (("album", process_album, "Matching albums"), ("track", process_track, "Identifying loose songs"),
                                 ("artist", process_artist, "Fetching artist photos & bios")):
             if kind == "artist" and not config.ARTIST_INFO:
@@ -674,6 +697,10 @@ def run_once(retry_failed=False):
                     result = fn(item)
                 except Offline as exc:
                     status["last_error"] = f"Can't reach the internet ({exc}). Will try again later."
+                    return
+                except Throttled as exc:
+                    status["last_error"] = f"Paused: {exc}. Lookups continue automatically in 10 minutes."
+                    threading.Timer(600, kick).start()
                     return
                 except Exception as exc:
                     _mark_error(kind, item, exc)
