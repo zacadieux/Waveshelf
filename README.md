@@ -36,19 +36,28 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 
 ## Quick start (Docker)
 
-The compose file builds the image straight from this GitHub repo, so you only need that one file on your server:
+A ready-made image is published to `ghcr.io/zacadieux/waveshelf` on every update, so nothing gets built on your server.
+
+**Portainer:** go to *Stacks → Add stack*, paste [`docker-compose.yml`](docker-compose.yml) into the web editor (or choose *Repository* and point it at this repo), then add these environment variables:
+
+| Variable | Example | What it is |
+|---|---|---|
+| `MUSIC_PATH` | `/srv/media/music` | Your music folder on the server |
+| `WAVESHELF_DATA` | `/opt/waveshelf/data` | Where the database, artwork and podcast downloads live (use an absolute path) |
+| `WAVESHELF_PORT` | `8080` | Port to open |
+
+To update, open the stack and click **Update the stack** with **Re-pull image** switched on.
+
+**Plain Docker:**
 
 ```bash
 mkdir waveshelf && cd waveshelf
 curl -O https://raw.githubusercontent.com/zacadieux/Waveshelf/main/docker-compose.yml
-# edit docker-compose.yml: change /srv/media/music to your music folder
-docker compose up -d --build
+MUSIC_PATH=/srv/media/music docker compose up -d     # or put MUSIC_PATH=... in a .env file
 # open http://YOUR-SERVER:8080 and create the admin account
 ```
 
-**Updating:** run `docker compose up -d --build` again. Docker pulls the latest `main` from GitHub, rebuilds, and restarts. Your library, playlists and settings are kept in `./data`.
-
-(Working on the code locally? Change `context:` in the compose file to `.` to build from your checkout instead.)
+**Updating:** run `docker compose pull && docker compose up -d`. Your library, playlists and settings stay in `WAVESHELF_DATA`.
 
 You can run it alongside Jellyfin on the same machine. Mount the same music folder read-only into both containers.
 

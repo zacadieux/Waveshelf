@@ -1,19 +1,24 @@
-# Builds straight from GitHub, so this file is all you need on the server.
-#   First run / update to the latest code:  docker compose up -d --build
+# Waveshelf. Works with plain `docker compose up -d` and with Portainer stacks
+# (web editor or Git repository). Uses the prebuilt image, so nothing is built on your server.
+#
+# Set these in Portainer's "Environment variables" section (or a .env file next to this one):
+#   MUSIC_PATH      folder with your music on the server         (default /srv/media/music)
+#   WAVESHELF_DATA  where the database, artwork and podcast downloads are kept (default /opt/waveshelf/data)
+#   WAVESHELF_PORT  port to open                                  (default 8080)
+#
+# Update: in Portainer, open the stack and choose "Update the stack" with "Re-pull image" on.
+# From a shell: docker compose pull && docker compose up -d
 services:
   waveshelf:
-    build:
-      context: https://github.com/zacadieux/Waveshelf.git#main
-    image: waveshelf:latest
+    image: ghcr.io/zacadieux/waveshelf:latest
+    # To build from source instead, replace the line above with:  build: .
     container_name: waveshelf
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "${WAVESHELF_PORT:-8080}:8080"
     volumes:
-      # Your music library (read-only is fine). Change the left side to your folder.
-      - /srv/media/music:/music:ro
-      # Database, cover cache and downloaded podcast episodes.
-      - ./data:/data
+      - ${MUSIC_PATH:-/srv/media/music}:/music:ro
+      - ${WAVESHELF_DATA:-/opt/waveshelf/data}:/data
     environment:
       - MUSIC_DIRS=/music
       - SCAN_INTERVAL_MIN=60        # re-scan for new music every hour (0 = off)
@@ -23,6 +28,6 @@ services:
       - METADATA_LOOKUP=true        # look up proper album/artist info online
       - METADATA_SOURCES=musicbrainz,deezer,itunes,youtube   # tried in this order; remove any you don't want
       - FETCH_COVERS=missing        # online album art: missing | always | never
-      - ARTIST_INFO=true            # artist photos + bios from Wikipedia
+      - ARTIST_INFO=true            # artist photos + bios
       # - ACOUSTID_API_KEY=xxxx     # optional: recognise untagged files by sound (free key: acoustid.org/new-application)
       - TZ=America/New_York
