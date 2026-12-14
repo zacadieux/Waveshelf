@@ -38,6 +38,11 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - Playback speed control (0.75×–2×)
 - Episodes can be downloaded to the server so they keep working if the feed removes them. A downloaded episode is deleted a week after everyone subscribed has finished it (`PODCAST_KEEP_DAYS`)
 
+**Duplicate files are hidden**
+- After each scan, extra copies of a song are hidden: files named like another in the same folder plus "(1)", "(2)" or " - Copy" (the plain-named one is kept), byte-identical files, and the same song by the same artist with the same length in one album or as a loose download
+- The best copy stays (tagged over loose, lossless over MP3), and likes, playlists and history move to it. The same song on two real albums (album and greatest hits) stays twice
+- Nothing is deleted from disk. Hidden copies are skipped by later scans, and come back if the kept copy is removed. See the list in **Settings → Library**. Turn off with `HIDE_DUPLICATES=false`
+
 **Flag songs that need fixing**
 - The ⚑ button next to ♡ on the player (and "Flag a problem…" in any song's menu) lets anyone report a wrong title, artist, album, artwork, an audio problem or a duplicate, with an optional note
 - Flagged songs are written to `flagged-songs.txt` in the data folder, with each file's path, what Waveshelf shows, and every report
@@ -127,6 +132,7 @@ All configuration is done with environment variables.
 | `NEW_RELEASES` | `true` | Look for new music from the artists in your library |
 | `NEW_RELEASES_HOURS` | `24` | How often to check |
 | `NEW_RELEASE_DAYS` | `120` | Show releases from the last N days |
+| `HIDE_DUPLICATES` | `true` | Hide extra copies of the same song (files are never deleted) |
 | `FLAG_FILE` | `/data/flagged-songs.txt` | Text file listing songs flagged for fixing |
 | `BACKUP_DAYS` | `1` | Back up the database every N days (`0` = off) |
 | `BACKUP_KEEP` | `7` | How many backups to keep |

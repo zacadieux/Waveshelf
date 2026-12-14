@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import auth, backup, config, db, flags, images, releases, metadata, podcast_sources, podcasts, scanner
+from . import auth, backup, config, db, dedupe, flags, images, releases, metadata, podcast_sources, podcasts, scanner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -1063,6 +1063,12 @@ def flag_track(track_id: int, body: FlagIn, user=Depends(current_user)):
 @app.delete("/api/tracks/{track_id}/flag")
 def unflag_track(track_id: int, user=Depends(current_user)):
     return {"ok": flags.unflag(track_id, user["id"])}
+
+
+@app.get("/api/admin/duplicates")
+def admin_duplicates(user=Depends(admin_user)):
+    with db.session() as conn:
+        return {"enabled": config.HIDE_DUPLICATES, "duplicates": dedupe.listing(conn)}
 
 
 @app.get("/api/admin/flags")

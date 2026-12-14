@@ -470,3 +470,11 @@ body.playing .play-btn.big .i-pause { display: block; }
 .flag-why span { opacity: .75; }
 .flag-path { font-size: 12px; font-family: ui-monospace, monospace; opacity: .7; }
 .flag-check input { accent-color: var(--brass); width: 16px; height: 16px; }
+
+/* ---------------------------------------------------------------- duplicates */
+.dups { margin-top: 16px; border-top: 1px solid var(--grain); padding-top: 12px; }
+.dups summary { cursor: pointer; font-weight: 600; font-size: 14.5px; }
+.dup-note { font-size: 13px; margin: 8px 0; }
+.dup-list { max-height: 300px; overflow-y: auto; display: grid; gap: 6px; }
+.dup-row { font-size: 13.5px; padding: 6px 0; border-bottom: 1px solid var(--grain); min-width: 0; }
+.dup-row .muted { font-size: 12.5px; }

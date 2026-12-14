@@ -7,7 +7,7 @@ import time
 
 import mutagen
 
-from . import cleanup, config, db, filenames
+from . import cleanup, config, db, dedupe, filenames
 
 log = logging.getLogger("waveshelf.scanner")
 
@@ -16,7 +16,7 @@ AUDIO_EXT = {".mp3", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".oga", ".opus", "
 COVER_NAMES = ["cover", "folder", "front", "album", "albumart", "artwork"]
 COVER_EXT = [".jpg", ".jpeg", ".png", ".webp"]
 
-status = {"running": False, "scanned": 0, "added": 0, "updated": 0, "removed": 0,
+status = {"running": False, "scanned": 0, "added": 0, "updated": 0, "removed": 0, "duplicates": 0,
           "started": None, "finished": None, "error": None, "current": ""}
 _lock = threading.Lock()
 
@@ -214,18 +214,25 @@ def _process_dir(conn, directory, files, existing, caches, full, root=None):
     """Read every audio file in one folder (if any changed) so compilations group correctly."""
     stats = {}
     changed = False
+    seen = []
     for name in files:
         path = os.path.join(directory, name)
         try:
             st = os.stat(path)
         except OSError:
             continue
+        seen.append(path)
+        dup = caches["dups"].get(path)
+        if dup:
+            if dup == (st.st_size, int(st.st_mtime)):
+                continue  # a hidden duplicate that hasn't changed: skip it
+            dedupe.forget(conn, path)  # it changed: read it again (and check again after the scan)
         stats[path] = st
         ex = existing.get(path)
         if full or not ex or ex["mtime"] != int(st.st_mtime) or ex["size"] != st.st_size:
             changed = True
     if not changed:
-        return list(stats.keys())
+        return seen
 
     numbered = filenames.numbered_folder(list(files))
 
@@ -309,21 +316,24 @@ def _process_dir(conn, directory, files, existing, caches, full, root=None):
                     conn.execute("UPDATE albums SET cover_path=?, cover_source='file' WHERE id=?",
                                  (_save_cover(album_id, data), album_id))
                     caches["covered"].add(album_id)
-    return list(stats.keys())
+    return seen
 
 
 def scan(full: bool = False) -> None:
     if not _lock.acquire(blocking=False):
         return
+    released = 0
     try:
-        status.update(running=True, scanned=0, added=0, updated=0, removed=0, error=None,
+        status.update(running=True, scanned=0, added=0, updated=0, removed=0, duplicates=0, error=None,
                       started=int(time.time()), finished=None, current="")
         conn = db.connect()
         try:
             if db.get_meta(conn, "needs_full_scan") == "1":
                 full = True
+            if not config.HIDE_DUPLICATES and dedupe.restore_all(conn):
+                full = True  # duplicates were hidden before: read them back in
             existing = {r["path"]: dict(r) for r in conn.execute("SELECT id, path, mtime, size FROM tracks")}
-            caches = {"artist": {}, "album": {}, "covered": set()}
+            caches = {"artist": {}, "album": {}, "covered": set(), "dups": dedupe.skipped(conn)}
             seen = set()
             available_roots = []
             for root in config.MUSIC_DIRS:
@@ -346,6 +356,10 @@ def scan(full: bool = False) -> None:
             for t in gone:
                 conn.execute("DELETE FROM tracks WHERE id=?", (t["id"],))
             status["removed"] = len(gone)
+            # Hidden copies whose kept copy just disappeared come back on a follow-up scan.
+            released = dedupe.release_orphans(conn)
+            status["duplicates"] = dedupe.run(conn)
+            conn.commit()
             for row in conn.execute("SELECT id, cover_path FROM albums WHERE id NOT IN "
                                     "(SELECT DISTINCT album_id FROM tracks)").fetchall():
                 if row["cover_path"] and os.path.exists(row["cover_path"]):
@@ -369,6 +383,8 @@ def scan(full: bool = False) -> None:
     finally:
         status.update(running=False, finished=int(time.time()), current="")
         _lock.release()
+        if released:
+            threading.Thread(target=scan, daemon=True).start()
         for hook in after_scan:
             try:
                 hook()

@@ -1190,7 +1190,8 @@ const views = {
         ffmpeg is ${st.ffmpeg ? 'installed' : 'not installed'}. Last scan: ${st.last_scan ? new Date(st.last_scan * 1000).toLocaleString() : 'never'}</p>
         <div id="scan-status" class="muted" style="font-size:14px;margin-bottom:10px">${scanText(sc)}</div>
         <div class="form-row"><button class="btn primary" id="scan-btn">Scan for changes</button><button class="btn" id="scan-full">Full rescan</button>
-          <button class="btn" id="refresh-pods">Refresh all podcasts</button></div></div>
+          <button class="btn" id="refresh-pods">Refresh all podcasts</button></div>
+        ${await duplicatesBlock()}</div>
         <div class="panel"><h3>Users</h3>
         ${users.map(u => `<div class="user-row"><span>${esc(u.username)} ${u.is_admin ? '<span class="badge green">admin</span>' : ''}</span>
           ${u.id !== S.me.id ? `<button class="btn small danger" data-deluser="${u.id}" data-name="${esc(u.username)}">Remove</button>` : '<span class="muted">you</span>'}</div>`).join('')}
@@ -1238,6 +1239,17 @@ async function backupPanel() {
     <div class="form-row" style="margin-top:14px"><button class="btn" id="backup-now">Back up now</button></div>
     <p class="muted" style="font-size:13px">To restore: stop Waveshelf, replace <code>waveshelf.db</code> in the data folder with a downloaded backup (renamed to <code>waveshelf.db</code>), and start it again.</p>`;
 }
+async function duplicatesBlock() {
+  const d = await api('/admin/duplicates');
+  if (!d.enabled) return '<p class="muted dup-note">Duplicate files are shown (HIDE_DUPLICATES=false).</p>';
+  if (!d.duplicates.length) return '<p class="muted dup-note">No duplicate files found.</p>';
+  const why = { 'copy-name': 'named as a copy', identical: 'identical file', 'same-song': 'same song' };
+  const short = p => p.split('/').slice(-3).join('/');
+  return `<details class="dups"><summary>${plural(d.duplicates.length, 'duplicate file')} hidden from the library</summary>
+    <p class="muted dup-note">Files named "Song (1)" or "Song - Copy", identical files, and extra copies of the same song are hidden; the best copy stays, with its likes and playlists. Nothing is deleted from disk.</p>
+    <div class="dup-list">${d.duplicates.map(x => `<div class="dup-row"><div class="ellipsis" title="${esc(x.path)}">${esc(short(x.path))}</div>
+      <div class="muted ellipsis" title="${esc(x.kept_path)}">${why[x.reason] || x.reason} of ${esc(short(x.kept_path))}</div></div>`).join('')}</div></details>`;
+}
 async function flagPanel() {
   const d = await api('/admin/flags');
   const rows = d.flags.map(f => `<div class="flag-row">
@@ -1280,7 +1292,7 @@ function wireMetadataPanel() {
 function scanText(sc) {
   if (sc.running) return `Scanning… ${sc.scanned} files read (${sc.added} new, ${sc.updated} updated)<br><small>${esc(sc.current)}</small>`;
   if (sc.error) return `<span class="error">Last scan failed: ${esc(sc.error)}</span>`;
-  if (sc.finished) return `Last scan: ${sc.added} added, ${sc.updated} updated, ${sc.removed} removed.`;
+  if (sc.finished) return `Last scan: ${sc.added} added, ${sc.updated} updated, ${sc.removed} removed${sc.duplicates ? `, ${sc.duplicates} duplicate${sc.duplicates === 1 ? '' : 's'} hidden` : ''}.`;
   return '';
 }
 let scanTimer = null;
