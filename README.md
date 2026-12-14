@@ -53,6 +53,8 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - Setting: `FLAG_FILE` (where the list is written)
 
 **Player**
+- **Sleep timer** (moon button): stop after 15, 30, 45 or 60 minutes, or at the end of the current song or episode, fading out gently. In the Android app it runs natively, so it works with the screen off
+- **Volume leveling**: songs that are much louder than the rest are turned down (never boosted, so nothing distorts). Loudness comes from ReplayGain/R128 tags, or is measured in the background with ffmpeg at the lowest CPU priority. Switch it off per device in **Settings → Playback**; `LEVEL_VOLUME=false` stops the measuring
 - Lock-screen and headphone controls (Media Session API), keyboard shortcuts, and a queue that is remembered between visits
 - Works on phones; use "Add to Home Screen" to install it like an app
 - Multiple users, each with their own likes, playlists, history and podcast subscriptions. The first account is the admin.
@@ -138,6 +140,7 @@ All configuration is done with environment variables.
 | `NEW_RELEASES_HOURS` | `24` | How often to check |
 | `NEW_RELEASE_DAYS` | `120` | Show releases from the last N days |
 | `LOOKUP_PACE` | `normal` | How fast to query online sources: `gentle` (half speed, half the hourly caps), `normal`, or `fast` |
+| `LEVEL_VOLUME` | `true` | Measure song loudness (from tags, else ffmpeg in the background) for volume leveling |
 | `HIDE_DUPLICATES` | `true` | Hide extra copies of the same song (files are never deleted) |
 | `FLAG_FILE` | `/data/flagged-songs.txt` | Text file listing songs flagged for fixing |
 | `BACKUP_DAYS` | `1` | Back up the database every N days (`0` = off) |

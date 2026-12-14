@@ -70,9 +70,20 @@ def _owned(conn, artist_id: int) -> list[str]:
 
 
 def _matches_any(title: str, owned: list[str]) -> bool:
+    from difflib import SequenceMatcher
     from .metadata import sim
     k = _key(title)
-    return bool(k) and any(k == o or sim(k, o) >= 0.9 for o in owned)
+    if not k:
+        return False
+    if k in owned:
+        return True
+    for o in owned:  # cheap upper bounds first; the full comparison only for close candidates
+        if abs(len(o) - len(k)) > max(len(o), len(k)) * 0.2:
+            continue
+        m = SequenceMatcher(None, k, o)
+        if m.real_quick_ratio() >= 0.9 and m.quick_ratio() >= 0.9 and sim(k, o) >= 0.9:
+            return True
+    return False
 
 
 # ------------------------------------------------------------------ sources
@@ -209,8 +220,11 @@ def tidy(conn):
     """Forget releases that got too old, or that are now in the library."""
     oldest = (date.today() - timedelta(days=config.NEW_RELEASE_DAYS)).isoformat()
     conn.execute("DELETE FROM new_releases WHERE release_date < ?", (oldest,))
+    owned: dict[int, list[str]] = {}
     for r in conn.execute("SELECT id, artist_id, title FROM new_releases").fetchall():
-        if _matches_any(r["title"], _owned(conn, r["artist_id"])):
+        if r["artist_id"] not in owned:
+            owned[r["artist_id"]] = _owned(conn, r["artist_id"])
+        if _matches_any(r["title"], owned[r["artist_id"]]):
             conn.execute("DELETE FROM new_releases WHERE id=?", (r["id"],))
 
 

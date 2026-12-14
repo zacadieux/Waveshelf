@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import auth, backup, config, db, dedupe, flags, images, releases, metadata, podcast_sources, podcasts, scanner
+from . import auth, backup, config, db, dedupe, flags, images, loudness, releases, metadata, podcast_sources, podcasts, scanner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -66,6 +66,8 @@ async def lifespan(_app):
     log.info("Music folders: %s | data: %s | ffmpeg: %s", config.MUSIC_DIRS, config.DATA_DIR, FFMPEG or "not found")
     metadata.start()
     scanner.after_scan.append(flags.tidy)
+    scanner.after_scan.append(loudness.start)
+    loudness.start()
     if config.SCAN_ON_START:
         threading.Thread(target=scanner.scan, daemon=True).start()
     elif config.METADATA_LOOKUP:
@@ -93,7 +95,7 @@ def admin_user(user: dict = Depends(current_user)) -> dict:
 
 
 TRACK_SQL = """
-SELECT t.id, t.title, t.duration, t.track_no, t.disc_no, t.year, t.genre, t.format, t.added_at,
+SELECT t.id, t.title, t.duration, t.track_no, t.disc_no, t.year, t.genre, t.format, t.added_at, t.lufs,
        a.id AS artist_id, COALESCE(t.artist_credit, a.name) AS artist, al.id AS album_id, al.title AS album,
        aa.name AS album_artist, (l.track_id IS NOT NULL) AS liked
 FROM tracks t
@@ -963,7 +965,11 @@ def admin_status(user=Depends(admin_user)):
                          "(SELECT COUNT(*) FROM episodes WHERE local_path IS NOT NULL)").fetchone()
         last_scan = db.get_meta(conn, "last_scan")
         last_pod = db.get_meta(conn, "last_podcast_refresh")
-    return {"scan": scanner.status, "music_dirs": [os.path.abspath(d) for d in config.MUSIC_DIRS],
+        lv = conn.execute("SELECT SUM(lufs IS NOT NULL), SUM(loud_status='tag'), SUM(lufs IS NULL AND loud_status IS NULL) "
+                          "FROM tracks").fetchone()
+    return {"scan": scanner.status,
+            "leveling": {"enabled": config.LEVEL_VOLUME and bool(loudness.FFMPEG), "known": lv[0] or 0,
+                         "from_tags": lv[1] or 0, "pending": lv[2] or 0, "running": loudness.status["running"]}, "music_dirs": [os.path.abspath(d) for d in config.MUSIC_DIRS],
             "music_dirs_ok": [os.path.isdir(d) for d in config.MUSIC_DIRS],
             "ffmpeg": bool(FFMPEG), "last_scan": last_scan, "last_podcast_refresh": last_pod,
             "counts": {"tracks": c[0], "albums": c[1], "artists": c[2], "bytes": c[3], "seconds": c[4],

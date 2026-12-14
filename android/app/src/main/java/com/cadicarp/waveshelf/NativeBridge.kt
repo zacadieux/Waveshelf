@@ -21,6 +21,10 @@ import org.json.JSONObject
  */
 class NativeBridge(private val activity: MainActivity) {
 
+    companion object {
+        private const val FADE_MS = 8_000L
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private var controller: MediaController? = null
     private val pending = ArrayDeque<(MediaController) -> Unit>()
@@ -28,6 +32,34 @@ class NativeBridge(private val activity: MainActivity) {
 
     @Volatile
     private var stateJson = "{}"
+
+    /** Volume for each queued song (volume leveling), applied when Android moves on to it by itself. */
+    private val itemVolume = HashMap<String, Float>()
+
+    // ------------------------------------------------------------------ sleep timer
+    private var sleepFadeFrom = -1f
+    private var sleepAt = 0L
+    private val sleepTick = object : Runnable {
+        override fun run() {
+            val c = controller ?: return
+            val left = sleepAt - System.currentTimeMillis()
+            if (left > FADE_MS) {
+                main.postDelayed(this, (left - FADE_MS).coerceAtMost(60_000L))
+                return
+            }
+            if (left > 0) {  // fade out over the last few seconds
+                if (sleepFadeFrom < 0f) sleepFadeFrom = c.volume
+                c.volume = sleepFadeFrom * left / FADE_MS
+                main.postDelayed(this, 250L)
+                return
+            }
+            c.pause()
+            if (sleepFadeFrom >= 0f) c.volume = sleepFadeFrom
+            sleepFadeFrom = -1f
+            sleepAt = 0L
+            emit("sleep")
+        }
+    }
 
     /** Sends progress to the page: twice a second when visible, every 5 s in the background. */
     private val ticker = object : Runnable {
@@ -49,6 +81,7 @@ class NativeBridge(private val activity: MainActivity) {
 
     fun release() {
         main.removeCallbacks(ticker)
+        main.removeCallbacks(sleepTick)
         controller?.removeListener(playerListener)
         controller = null
     }
@@ -77,6 +110,7 @@ class NativeBridge(private val activity: MainActivity) {
         val o = JSONObject(json)
         val items = mutableListOf(mediaItem(o))
         o.optJSONObject("next")?.let { items.add(mediaItem(it)) }
+        if (o.has("volume")) c.volume = o.optDouble("volume", 1.0).toFloat().coerceIn(0f, 1f)
         metadataSent = false
         c.playWhenReady = false
         c.setMediaItems(items, 0, 0L)
@@ -107,6 +141,16 @@ class NativeBridge(private val activity: MainActivity) {
 
     @JavascriptInterface
     fun setVolume(volume: Double) = withPlayer { it.volume = volume.toFloat().coerceIn(0f, 1f) }
+
+    /** Stop playing (with a short fade) after this many seconds; 0 cancels. Runs even with the screen off. */
+    @JavascriptInterface
+    fun sleepIn(seconds: Double) = withPlayer { c ->
+        main.removeCallbacks(sleepTick)
+        if (sleepAt != 0L && sleepFadeFrom >= 0f) c.volume = sleepFadeFrom  // cancelled mid-fade
+        sleepFadeFrom = -1f
+        sleepAt = if (seconds > 0) System.currentTimeMillis() + (seconds * 1000).toLong() else 0L
+        if (sleepAt != 0L) main.post(sleepTick)
+    }
 
     @JavascriptInterface
     fun setRate(rate: Double) = withPlayer { it.setPlaybackSpeed(rate.toFloat().coerceIn(0.5f, 3f)) }
@@ -147,6 +191,8 @@ class NativeBridge(private val activity: MainActivity) {
                 reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
             ) {
                 metadataSent = true
+                // volume leveling for the song Android just moved on to (the page may be asleep)
+                mediaItem?.mediaId?.let { id -> itemVolume[id]?.let { v -> if (sleepAt == 0L) controller?.volume = v } }
                 emit("advanced")
             }
         }
@@ -178,6 +224,10 @@ class NativeBridge(private val activity: MainActivity) {
 
     private fun mediaItem(o: JSONObject): MediaItem {
         val url = o.getString("url")
+        if (o.has("volume")) {
+            if (itemVolume.size > 200) itemVolume.clear()
+            itemVolume[url] = o.optDouble("volume", 1.0).toFloat().coerceIn(0f, 1f)
+        }
         val meta = o.optJSONObject("meta") ?: JSONObject()
         val md = MediaMetadata.Builder()
             .setTitle(meta.optString("title").ifEmpty { null })

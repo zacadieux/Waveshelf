@@ -7,7 +7,7 @@ import time
 
 import mutagen
 
-from . import cleanup, config, db, dedupe, filenames
+from . import cleanup, config, db, dedupe, filenames, loudness
 
 log = logging.getLogger("waveshelf.scanner")
 
@@ -111,6 +111,7 @@ def read_tags(path: str, root: str | None = None, numbered: bool = False, known_
         "genre": cleanup.clean_genre(_first(tags, "genre", "WM/Genre")),
         "duration": duration,
         "format": os.path.splitext(path)[1].lower().lstrip("."),
+        "lufs": loudness.from_tags(path, tags),
     }
 
 
@@ -285,6 +286,9 @@ def _process_dir(conn, directory, files, existing, caches, full, root=None):
                 if retagged or old["album_id"] != album_id:
                     conn.execute("UPDATE albums SET mb_status=NULL WHERE id=? AND COALESCE(mb_status,'') "
                                  "NOT IN ('ignored','manual')", (album_id,))
+            # the file changed: take loudness from its tags again, or measure it again
+            conn.execute("UPDATE tracks SET lufs=?, loud_status=? WHERE id=?",
+                         (m["lufs"], "tag" if m["lufs"] is not None else None, ex["id"]))
             status["updated"] += 1
         else:
             conn.execute("INSERT INTO tracks(title,artist_id,album_id,track_no,disc_no,genre,year,artist_credit,"
@@ -292,6 +296,8 @@ def _process_dir(conn, directory, files, existing, caches, full, root=None):
                          "tag_mb_album_id,tag_mb_track_id,album_from_folder,duration,format,size,mtime,path,added_at) "
                          "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                          display + (m["credit"],) + raw + tech + (path, now))
+            if m["lufs"] is not None:
+                conn.execute("UPDATE tracks SET lufs=?, loud_status='tag' WHERE path=?", (m["lufs"], path))
             # New file in an album that was already looked up -> look it up again (fills in the new track).
             conn.execute("UPDATE albums SET mb_status=NULL WHERE id=? AND mb_status='matched'", (album_id,))
             status["added"] += 1

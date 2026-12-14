@@ -59,6 +59,7 @@ const NEEDS_TRANSCODE = new Set(['wma', 'aif', 'aiff', 'ape', 'wv', 'alac']);
 const trackItem = t => ({
   type: 'track', id: t.id, title: t.title, sub: t.artist, artist_id: t.artist_id, album_id: t.album_id,
   album: t.album, duration: t.duration, format: t.format, liked: !!t.liked, cover: `/api/covers/album/${t.album_id}`,
+  lufs: t.lufs ?? null,
 });
 const episodeItem = e => ({
   type: 'episode', id: e.id, title: e.title, sub: e.podcast_title, podcast_id: e.podcast_id, duration: e.duration,
@@ -95,7 +96,7 @@ class NativeAudio {
   set src(url) {
     this._src = url ? new URL(url, location.href).href : '';
     this._st = { pos: 0, dur: NaN, paused: true, at: performance.now() };
-    if (this._src) NATIVE.load(JSON.stringify({ url: this._src, meta: nativeMeta(cur()), next: nativeNext() }));
+    if (this._src) NATIVE.load(JSON.stringify({ url: this._src, meta: nativeMeta(cur()), next: nativeNext(), volume: volumeFor(cur()) }));
     else NATIVE.stop();
   }
   play() { this._st.paused = false; this._st.at = performance.now(); NATIVE.play(); return Promise.resolve(); }
@@ -129,10 +130,83 @@ function nextForHint() {
 function nativeNext() {
   const n = nextForHint();
   if (!n || n.type === 'episode') return null; // episodes resume where you left off, so the page loads them itself
-  return { url: new URL(urlFor(n), location.href).href, meta: nativeMeta(n) };
+  if (S.sleep?.mode === 'end') return null; // the sleep timer stops after this song
+  return { url: new URL(urlFor(n), location.href).href, meta: nativeMeta(n), volume: volumeFor(n) };
 }
 
 const audio = NATIVE ? new NativeAudio() : new Audio();
+
+// ------------------------------------------------------------------ volume leveling
+// Songs are turned down toward the same loudness (never boosted, so nothing clips). Per device setting.
+const TARGET_LUFS = -16;
+function levelFactor(it) {
+  if (S.settings.level === false || !it || it.type !== 'track' || it.lufs == null) return 1;
+  return Math.min(1, Math.pow(10, (TARGET_LUFS - it.lufs) / 20));
+}
+function volumeFor(it) { return (S.settings.volume ?? 0.8) * levelFactor(it); }
+function applyVolume() { if (!S.fading) audio.volume = volumeFor(cur()); }
+
+// ------------------------------------------------------------------ sleep timer
+// mode 'time': stop at S.sleep.until (fading out over the last 8 s); mode 'end': stop when this song/episode ends.
+S.sleep = null;
+const NATIVE_SLEEP = !!(NATIVE && typeof NATIVE.sleepIn === 'function');
+let sleepTimer = null, fadeTimer = null;
+function setSleep(choice) {
+  clearTimeout(sleepTimer); clearInterval(fadeTimer); S.fading = false;
+  if (NATIVE_SLEEP) NATIVE.sleepIn(0);
+  S.sleep = null;
+  if (choice === 'end') S.sleep = { mode: 'end' };
+  else if (choice > 0) {
+    S.sleep = { mode: 'time', until: Date.now() + choice * 60000 };
+    if (NATIVE_SLEEP) NATIVE.sleepIn(choice * 60);
+    else sleepTimer = setTimeout(sleepFade, Math.max(0, choice * 60000 - 8000));
+  }
+  applyVolume();
+  if (NATIVE && audio.src) NATIVE.setNext(JSON.stringify(nativeNext()));
+  syncSleepButtons();
+  toast(!S.sleep ? 'Sleep timer off' : S.sleep.mode === 'end' ? `Stopping after this ${cur()?.type === 'episode' ? 'episode' : 'song'}` : `Stopping in ${choice} minutes`);
+}
+function sleepFade() {
+  const from = audio.volume, start = Date.now();
+  S.fading = true;
+  fadeTimer = setInterval(() => {
+    const f = 1 - (Date.now() - start) / 8000;
+    if (f <= 0) { clearInterval(fadeTimer); audio.pause(); sleepDone(); return; }
+    audio.volume = from * f;
+  }, 200);
+}
+function sleepDone() {
+  clearTimeout(sleepTimer); clearInterval(fadeTimer);
+  S.sleep = null; S.fading = false;
+  if (!audio.paused) audio.pause();
+  applyVolume(); syncSleepButtons();
+  if (NATIVE && audio.src) NATIVE.setNext(JSON.stringify(nativeNext()));
+}
+function sleepLabel() {
+  if (!S.sleep) return '';
+  if (S.sleep.mode === 'end') return 'end';
+  return Math.max(1, Math.ceil((S.sleep.until - Date.now()) / 60000)) + 'm';
+}
+function syncSleepButtons() {
+  for (const id of ['#btn-sleep', '#sh-sleep']) {
+    const b = $(id);
+    if (!b) continue;
+    b.classList.toggle('on', !!S.sleep);
+    const tag = b.querySelector('.sleep-left');
+    if (tag) tag.textContent = sleepLabel();
+    b.title = !S.sleep ? 'Sleep timer' : S.sleep.mode === 'end' ? 'Stopping at the end of this one' : `Stopping in ${sleepLabel().replace('m', ' min')}`;
+  }
+}
+setInterval(() => { if (S.sleep?.mode === 'time') { syncSleepButtons(); if (!NATIVE_SLEEP && Date.now() > S.sleep.until + 15000) sleepDone(); } }, 20000);
+function sleepMenu(btn) {
+  const r = btn.getBoundingClientRect();
+  const kind = cur()?.type === 'episode' ? 'episode' : 'song';
+  const entries = [15, 30, 45, 60].map(m => ({ label: `${m} minutes`, fn: () => setSleep(m) }));
+  entries.push({ label: `End of this ${kind}`, fn: () => setSleep('end') });
+  if (S.sleep) entries.push('-', { label: 'Turn off sleep timer', fn: () => setSleep(null) });
+  showMenu(Math.max(8, r.left - 140), r.top - (entries.length * 38 + 20), entries);
+}
+
 audio.preload = 'auto';
 const P = { queue: [], idx: -1, shuffle: false, unshuffled: null, repeat: 'off', offset: 0, transcoding: false, logged: false, lastSave: 0 };
 const cur = () => P.queue[P.idx];
@@ -170,6 +244,7 @@ function loadAt(i, { autoplay = true, startAt = null } = {}) {
   let start = startAt ?? 0;
   if (startAt == null && it.type === 'episode' && !it.completed && it.position > 5 && (!it.duration || it.position < it.duration - 20)) start = it.position;
   audio.src = sourceFor(it, start);
+  applyVolume();
   audio.playbackRate = it.type === 'episode' ? (S.settings.rate || 1) : 1;
   if (!P.transcoding && start) audio.addEventListener('loadedmetadata', () => { audio.currentTime = start; }, { once: true });
   // NotSupportedError = the file didn't load; the 'error' handler explains why.
@@ -285,6 +360,7 @@ audio.addEventListener('timeupdate', () => {
 audio.addEventListener('ended', () => {
   const it = cur();
   if (it?.type === 'episode') saveEpisodeProgress(true, true);
+  if (S.sleep?.mode === 'end') { sleepDone(); return; }
   next(true);
 });
 audio.addEventListener('error', async () => {
@@ -305,6 +381,7 @@ audio.addEventListener('error', async () => {
 });
 
 if (NATIVE) {
+  audio.addEventListener('sleep', () => sleepDone());
   // Android moved on to the hinted next song by itself (gapless, works with the screen off).
   audio.addEventListener('advanced', () => {
     const before = cur();
@@ -313,6 +390,7 @@ if (NATIVE) {
     const now = cur();
     P.transcoding = now ? wantsTranscode(now) : false; P.offset = 0; P.logged = false;
     renderNowPlaying();
+    applyVolume();
     persistQueue(); // also hands Android the following song
   });
   audio.addEventListener('nexttrack', () => next());
@@ -338,8 +416,8 @@ function updateProgress() {
 }
 seekEl.addEventListener('input', () => { seeking = true; setRangeFill(seekEl); $('#t-cur').textContent = fmt(seekEl.value / 1000 * curDuration()); });
 seekEl.addEventListener('change', () => { seeking = false; seek(seekEl.value / 1000 * curDuration()); });
-volEl.value = Math.round((S.settings.volume ?? .8) * 100); audio.volume = volEl.value / 100; setRangeFill(volEl);
-volEl.addEventListener('input', () => { audio.volume = volEl.value / 100; audio.muted = false; setRangeFill(volEl); S.settings.volume = audio.volume; store.set('settings', S.settings); });
+volEl.value = Math.round((S.settings.volume ?? .8) * 100); S.settings.volume = volEl.value / 100; applyVolume(); setRangeFill(volEl);
+volEl.addEventListener('input', () => { S.settings.volume = volEl.value / 100; audio.muted = false; applyVolume(); setRangeFill(volEl); store.set('settings', S.settings); });
 $('#btn-mute').onclick = () => { audio.muted = !audio.muted; $('#btn-mute').classList.toggle('on', audio.muted); };
 $('#btn-play').onclick = togglePlay;
 $('#btn-next').onclick = () => next();
@@ -359,6 +437,8 @@ $('#btn-rate').onclick = () => {
   $('#btn-rate').textContent = S.settings.rate + '×';
 };
 $('#np-like').onclick = () => { const it = cur(); if (it?.type === 'track') toggleLike(it.id); };
+$('#btn-sleep').onclick = e => { e.stopPropagation(); sleepMenu($('#btn-sleep')); };
+$('#sh-sleep').onclick = e => { e.stopPropagation(); sleepMenu($('#sh-sleep')); };
 $('#np-flag').onclick = () => { const it = cur(); if (it?.type === 'track') flagModal(it); };
 $('#sh-flag').onclick = () => { const it = cur(); if (it?.type === 'track') flagModal(it); };
 const isPhone = () => matchMedia('(max-width: 860px)').matches;
@@ -1175,6 +1255,8 @@ const views = {
         <div class="form-row"><label style="flex:1">Streaming quality<br><small class="muted">${S.me.transcoding ? 'Lower bitrates save data on phones and slow connections (re-encoded to MP3 on the server).' : 'Install ffmpeg on the server to enable lower-bitrate streaming.'}</small></label>
         <select id="quality" ${S.me.transcoding ? '' : 'disabled'}>${[['original', 'Original file'], ['320', 'Very high (320 kbps)'], ['192', 'High (192 kbps)'], ['128', 'Normal (128 kbps)'], ['96', 'Data saver (96 kbps)']]
         .map(([v, l]) => `<option value="${v}" ${v === q ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+        <label class="auto-dl level-row"><input type="checkbox" id="level" ${S.settings.level === false ? '' : 'checked'}><span class="switch" aria-hidden="true"></span>
+          <span><b>Volume leveling</b><br><small class="muted">Turns down songs that are much louder than the rest, so you don't have to reach for the volume between tracks.</small></span></label>
         ${NATIVE ? '' : '<p class="hint" style="margin:10px 0 0">Waveshelf for Android plays in the background with lock-screen controls: <a href="https://github.com/zacadieux/Waveshelf/releases" target="_blank" rel="noopener"><u>download it from GitHub</u></a>.</p>'}
         <p class="keys"><kbd>Space</kbd> play or pause <kbd>←</kbd><kbd>→</kbd> skip 10 seconds <kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> previous or next song <kbd>/</kbd> search</p></div>`;
     if (NATIVE) {
@@ -1191,6 +1273,7 @@ const views = {
           <div class="stat"><b>${c.artists.toLocaleString()}</b><span>artists</span></div><div class="stat"><b>${fmtBytes(c.bytes)}</b><span>on disk</span></div>
           <div class="stat"><b>${Math.round(c.seconds / 3600).toLocaleString()} h</b><span>of music</span></div><div class="stat"><b>${c.podcasts}</b><span>podcasts</span></div></div>
         <p class="muted" style="font-size:14px">Music folders: ${st.music_dirs.map((d, i) => `<code>${esc(d)}</code>${st.music_dirs_ok[i] ? '' : ' <span class="error">(not found)</span>'}`).join(', ')}<br>
+        ${st.leveling.enabled ? `Volume leveling: ${st.leveling.known.toLocaleString()} of ${c.tracks.toLocaleString()} songs measured${st.leveling.pending ? `, ${st.leveling.pending.toLocaleString()} to go${st.leveling.running ? ' (measuring in the background)' : ''}` : ''}.<br>` : ''}
         ffmpeg is ${st.ffmpeg ? 'installed' : 'not installed'}. Last scan: ${st.last_scan ? new Date(st.last_scan * 1000).toLocaleString() : 'never'}</p>
         <div id="scan-status" class="muted" style="font-size:14px;margin-bottom:10px">${scanText(sc)}</div>
         <div class="form-row"><button class="btn primary" id="scan-btn">Scan for changes</button><button class="btn" id="scan-full">Full rescan</button>
@@ -1515,6 +1598,7 @@ function wireSettings() {
     };
   }
   $('#logout').onclick = async () => { await api('/logout', { method: 'POST' }); audio.pause(); localStorage.removeItem('ws.queue'); location.reload(); };
+  $('#level').onchange = e => { S.settings.level = e.target.checked; store.set('settings', S.settings); applyVolume(); persistQueue(); toast(e.target.checked ? 'Volume leveling on' : 'Volume leveling off'); };
   $('#quality').onchange = e => { S.settings.quality = e.target.value; store.set('settings', S.settings); toast('Applies from the next song'); };
   $('#pw-form').onsubmit = async e => {
     e.preventDefault(); const f = e.target;

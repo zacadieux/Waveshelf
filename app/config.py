@@ -66,6 +66,8 @@ FLAG_FILE = os.environ.get("FLAG_FILE") or os.path.join(DATA_DIR, "flagged-songs
 HIDE_DUPLICATES = _bool(os.environ.get("HIDE_DUPLICATES"), True)
 # How hard to lean on online sources: gentle (half speed), normal, or fast
 LOOKUP_PACE = (os.environ.get("LOOKUP_PACE") or "normal").strip().lower()
+# Volume leveling: measure how loud songs are (tags first, else ffmpeg in the background)
+LEVEL_VOLUME = _bool(os.environ.get("LEVEL_VOLUME"), True)
 BACKUP_DAYS = float(os.environ.get("BACKUP_DAYS", "1"))   # back up the database this often (0 = never)
 BACKUP_KEEP = max(1, int(os.environ.get("BACKUP_KEEP", "7")))
 YOUTUBE_PODCASTS = _bool(os.environ.get("YOUTUBE_PODCASTS"), True)

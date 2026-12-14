@@ -498,3 +498,11 @@ body.playing .play-btn.big .i-pause { display: block; }
 .auto-dl input:focus-visible + .switch { outline: 2px solid var(--brass); outline-offset: 2px; }
 .auto-dl small { font-size: 13px; }
 @media (prefers-reduced-motion: reduce) { .switch, .switch::after { transition: none; } }
+
+/* ---------------------------------------------------------------- sleep timer / leveling */
+.sleep-btn { position: relative; }
+.sleep-btn svg { width: 18px; height: 18px; }
+.sleep-btn.on { color: var(--brass); }
+.sleep-left { position: absolute; right: -4px; bottom: -2px; font: 700 9.5px var(--body, inherit); color: var(--brass); background: var(--panel); border-radius: 6px; padding: 0 3px; line-height: 13px; }
+.sleep-left:empty { display: none; }
+.level-row { margin: 16px 0 4px; }

@@ -39,6 +39,7 @@ ARTIST_COLUMNS = [
     ("bio_url", "TEXT"), ("image_path", "TEXT"), ("info_status", "TEXT"), ("info_checked", "INTEGER"),
 ]
 TRACK_COLUMNS = [
+    ("lufs", "REAL"), ("loud_status", "TEXT"),  # loudness for volume leveling: from tags, or measured
     ("tag_title", "TEXT"), ("tag_artist", "TEXT"), ("tag_album", "TEXT"), ("tag_albumartist", "TEXT"),
     ("tag_track_no", "INTEGER"), ("tag_disc_no", "INTEGER"), ("tag_year", "INTEGER"), ("tag_genre", "TEXT"),
     ("tag_mb_album_id", "TEXT"), ("tag_mb_track_id", "TEXT"), ("album_from_folder", "INTEGER DEFAULT 0"),
