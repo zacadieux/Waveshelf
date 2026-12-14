@@ -22,6 +22,13 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - **Your music files are never modified.** Results are stored in the database and survive re-scans.
 - Wrong match? Open the album's **⋯** menu (admins) to search all sources and pick the right release, or paste a link from MusicBrainz, Deezer, Apple Music or YouTube Music. You can also look it up again or keep your own file tags.
 
+**New releases from your artists**
+- Once a day, every artist in your library is checked on Deezer (or Apple Music) for new albums, EPs and singles, including ones announced for the next few months
+- An online artist is only followed when they have at least one album or song you also have, so a different band with the same name never slips in
+- Releases you already own, compilations and reissues of albums you have are left out
+- They show up on Home under **New from your artists** and on the **New releases** page, with 30-second previews of every song and a link to the full release. Hide anything you're not interested in
+- Settings: `NEW_RELEASES`, `NEW_RELEASES_HOURS`, `NEW_RELEASE_DAYS`
+
 **Podcasts**
 - Search Apple Podcasts, YouTube's podcasts and (with a free key) [Podcast Index](https://podcastindex.org), all from one box
 - **Discover:** browse the top shows in each category (Comedy, News, True Crime, Sports…) from Apple's charts
@@ -111,6 +118,9 @@ All configuration is done with environment variables.
 | `SCAN_INTERVAL_MIN` | `60` | Re-scan every N minutes (`0` = off) |
 | `PODCAST_REFRESH_HOURS` | `2` | Check feeds every N hours (`0` = off) |
 | `PODCAST_KEEP_DAYS` | `7` | Delete a downloaded episode this many days after everyone subscribed has finished it (`0` = keep forever) |
+| `NEW_RELEASES` | `true` | Look for new music from the artists in your library |
+| `NEW_RELEASES_HOURS` | `24` | How often to check |
+| `NEW_RELEASE_DAYS` | `120` | Show releases from the last N days |
 | `BACKUP_DAYS` | `1` | Back up the database every N days (`0` = off) |
 | `BACKUP_KEEP` | `7` | How many backups to keep |
 | `ALLOW_SIGNUP` | `false` | Let people create accounts from the login page |

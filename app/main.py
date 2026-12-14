@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import auth, backup, config, db, images, metadata, podcast_sources, podcasts, scanner
+from . import auth, backup, config, db, images, releases, metadata, podcast_sources, podcasts, scanner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -44,6 +44,9 @@ async def background_loop():
                 auth.prune_sessions()
             with db.session() as conn:
                 backup_due = backup.due(conn)
+                releases_due = releases.due(conn) and not metadata.status.get("running") and not scanner.status["running"]
+            if releases_due:
+                threading.Thread(target=releases.run, daemon=True).start()
             if backup_due:
                 threading.Thread(target=_safe_backup, daemon=True).start()
         except Exception:
@@ -313,7 +316,7 @@ def home(user=Depends(current_user)):
         counts = conn.execute("SELECT (SELECT COUNT(*) FROM tracks), (SELECT COUNT(*) FROM albums), "
                               "(SELECT COUNT(*) FROM artists WHERE id IN (SELECT artist_id FROM albums))").fetchone()
     return {"recent_albums": recent_albums, "random_albums": random_albums, "recent_plays": recent_plays,
-            "top_tracks": top, "episodes": episodes,
+            "top_tracks": top, "episodes": episodes, "new_releases": _releases_for(uid, 12),
             "counts": {"tracks": counts[0], "albums": counts[1], "artists": counts[2]}}
 
 
@@ -1017,7 +1020,7 @@ def _online(fn):
     try:
         return fn()
     except metadata.Offline as exc:
-        raise HTTPException(502, f"Can't reach MusicBrainz from the server: {exc}")
+        raise HTTPException(502, f"The server couldn't reach the online music service: {exc}")
     except metadata.Throttled as exc:
         raise HTTPException(503, f"{exc}. Wait a minute and try again.")
     except ValueError as exc:
@@ -1028,6 +1031,59 @@ def _online(fn):
 def metadata_status(user=Depends(admin_user)):
     with db.session() as conn:
         return metadata.summary(conn)
+
+
+# ------------------------------------------------------------------ new releases from your artists
+def _releases_for(uid: int, limit: int = 200) -> list[dict]:
+    with db.session() as conn:
+        return rows(conn.execute(
+            """SELECT r.id, r.title, r.release_type, r.release_date, r.cover_url, r.link, r.source, r.found_at,
+                      a.id AS artist_id, a.name AS artist
+               FROM new_releases r JOIN artists a ON a.id = r.artist_id
+               WHERE r.id NOT IN (SELECT release_id FROM release_hidden WHERE user_id=?)
+               ORDER BY r.release_date DESC, r.id DESC LIMIT ?""", (uid, limit)))
+
+
+@app.get("/api/releases")
+def new_releases(user=Depends(current_user)):
+    with db.session() as conn:
+        last = int(db.get_meta(conn, "last_release_check", 0))
+        linked = conn.execute("SELECT COUNT(*) FROM artist_links WHERE source IS NOT NULL").fetchone()[0]
+    return {"releases": _releases_for(user["id"]), "enabled": releases.enabled(), "last_check": last or None,
+            "every_hours": config.NEW_RELEASES_HOURS, "days": config.NEW_RELEASE_DAYS, "artists_followed": linked,
+            "status": releases.status}
+
+
+@app.get("/api/releases/{rid}/tracks")
+def new_release_tracks(rid: int, user=Depends(current_user)):
+    with db.session() as conn:
+        r = conn.execute("SELECT source, source_id FROM new_releases WHERE id=?", (rid,)).fetchone()
+    if not r:
+        raise HTTPException(404, "Release not found")
+    return _online(lambda: releases.tracks(r["source"], r["source_id"]))
+
+
+@app.post("/api/releases/{rid}/hide")
+def hide_release(rid: int, user=Depends(current_user)):
+    with db.session() as conn:
+        conn.execute("INSERT OR IGNORE INTO release_hidden(user_id, release_id) SELECT ?, id FROM new_releases WHERE id=?",
+                     (user["id"], rid))
+    return {"ok": True}
+
+
+@app.delete("/api/releases/hidden")
+def unhide_releases(user=Depends(current_user)):
+    with db.session() as conn:
+        n = conn.execute("DELETE FROM release_hidden WHERE user_id=?", (user["id"],)).rowcount
+    return {"ok": True, "restored": n}
+
+
+@app.post("/api/releases/check")
+def check_releases(user=Depends(admin_user)):
+    if not releases.enabled():
+        raise HTTPException(400, "New-release checks are off (NEW_RELEASES=false, or Deezer and Apple Music aren't in METADATA_SOURCES)")
+    threading.Thread(target=releases.run, kwargs={"force": True}, daemon=True).start()
+    return {"ok": True}
 
 
 @app.post("/api/admin/metadata/run")

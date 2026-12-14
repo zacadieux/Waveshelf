@@ -570,7 +570,7 @@ async function addToPlaylistModal(trackIds) {
 
 // ------------------------------------------------------------------ modal / menu
 function openModal(html) { $('#modal').innerHTML = html; $('#modal-wrap').classList.remove('hidden'); }
-function closeModal() { $('#modal-wrap').classList.add('hidden'); $('#modal').innerHTML = ''; $('#modal').onclick = null; }
+function closeModal() { if (typeof stopPreview === 'function') stopPreview(); $('#modal-wrap').classList.add('hidden'); $('#modal').innerHTML = ''; $('#modal').onclick = null; }
 $('#modal-wrap').addEventListener('mousedown', e => { if (e.target.id === 'modal-wrap') closeModal(); });
 function promptModal(title, label, value = '') {
   return new Promise(resolve => {
@@ -665,6 +665,67 @@ function albumCard(a, sub) {
   return `<div class="card" data-href="#/album/${a.id}"><div class="art"><img src="${coverUrl.album(a.id)}" alt="" loading="lazy">
     <button class="fab hover-play" data-act="play-album" data-id="${a.id}" title="Play">${ICON.play}</button></div>
     <div class="t ellipsis">${esc(a.title)}</div><div class="s"><span class="ellipsis">${esc(sub ?? a.artist ?? '')}</span>${a.year ? `<span class="yr">${a.year}</span>` : ''}</div></div>`;
+}
+// ------------------------------------------------------------------ new releases from your artists
+const REL_TYPE = { album: 'Album', ep: 'EP', single: 'Single' };
+const relSource = src => src === 'itunes' ? 'Apple Music' : 'Deezer';
+function relDate(d) {
+  if (!d) return '';
+  const day = new Date(d + 'T12:00:00');
+  const txt = day.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: day.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+  return day > new Date() ? `Out ${txt}` : txt;
+}
+function releaseCard(r, seen) {
+  const fresh = r.found_at > seen;
+  return `<div class="card rel-card" data-act="release" data-id="${r.id}"><div class="art"><img src="${esc(r.cover_url || '/static/fallback.svg')}" alt="" loading="lazy">
+    ${fresh ? '<span class="badge green rel-new">New</span>' : ''}</div>
+    <div class="t ellipsis">${esc(r.title)}</div><div class="s"><span class="ellipsis">${esc(r.artist)}</span></div>
+    <div class="s rel-sub"><span>${REL_TYPE[r.release_type] || 'Album'}</span><span>${relDate(r.release_date)}</span></div></div>`;
+}
+const preview = new Audio();
+preview.volume = 0.8;
+let previewBtn = null;
+function stopPreview() {
+  preview.pause(); preview.removeAttribute('src');
+  if (previewBtn) { previewBtn.innerHTML = ICON.play; previewBtn.classList.remove('on'); previewBtn = null; }
+}
+preview.addEventListener('ended', stopPreview);
+async function openRelease(id) {
+  const r = (S.releases || []).find(x => x.id == id);
+  if (!r) return;
+  openModal(`<div class="rel-modal"><img class="rel-cover" src="${esc(r.cover_url || '/static/fallback.svg')}" alt="">
+    <div><h3>${esc(r.title)}</h3><p class="muted"><a href="#/artist/${r.artist_id}"><u>${esc(r.artist)}</u></a> · ${REL_TYPE[r.release_type] || 'Album'} · ${relDate(r.release_date)}</p></div></div>
+    <div id="rel-tracks" class="rel-tracks"><p class="muted">Loading songs…</p></div>
+    <div class="modal-actions"><button class="btn" data-hide>Not interested</button>
+      ${r.link ? `<a class="btn primary" href="${esc(r.link)}" target="_blank" rel="noopener">Open in ${relSource(r.source)}</a>` : ''}</div>`);
+  $('#modal').onclick = async e => {
+    const btn = e.target.closest('[data-preview]');
+    if (btn) {
+      if (previewBtn === btn) return stopPreview();
+      stopPreview();
+      if (!audio.paused) audio.pause();
+      preview.src = btn.dataset.preview; previewBtn = btn;
+      btn.innerHTML = ICON.pause; btn.classList.add('on');
+      preview.play().catch(() => { stopPreview(); toast("This preview can't be played", true); });
+      return;
+    }
+    if (e.target.closest('[data-hide]')) {
+      await api(`/releases/${r.id}/hide`, { method: 'POST' });
+      closeModal(); toast(`Hidden. "${r.title}" won't be suggested again`);
+      if (location.hash.startsWith('#/releases') || location.hash.startsWith('#/home') || !location.hash || location.hash === '#/') route();
+    }
+  };
+  try {
+    const tracks = await api(`/releases/${r.id}/tracks`);
+    const el = $('#rel-tracks');
+    if (!el) return;
+    el.innerHTML = tracks.length ? tracks.map(t => `<div class="rel-track">
+        ${t.preview ? `<button class="icon-btn rel-play" data-preview="${esc(t.preview)}" title="Play a 30-second preview">${ICON.play}</button>` : '<span class="rel-play"></span>'}
+        <span class="ellipsis">${t.position ? `<span class="muted">${t.position}.</span> ` : ''}${esc(t.title)}</span>
+        <span class="muted">${t.duration ? fmt(t.duration) : ''}</span></div>`).join('')
+      + '<p class="muted rel-note">Previews are 30 seconds long. Add the release to your music folder to have the full songs in your library.</p>'
+      : '<p class="muted">No song list available.</p>';
+  } catch (err) { const el = $('#rel-tracks'); if (el) el.innerHTML = `<p class="error">${esc(err.message)}</p>`; }
 }
 function artistCard(a) {
   return `<div class="card round-art" data-href="#/artist/${a.id}"><div class="art"><img src="${coverUrl.artist(a.id)}" alt="" loading="lazy">
@@ -766,6 +827,9 @@ document.addEventListener('click', async e => {
       if (a === 'queue-list') { return addToQueue(S.lists[act.dataset.list].items); }
       if (a === 'list-to-playlist') { return addToPlaylistModal(S.lists[act.dataset.list].items.map(x => x.id)); }
       if (a === 'new-playlist') { const p = await createPlaylist(); if (p) location.hash = `#/playlist/${p.id}`; return; }
+      if (a === 'release') { return openRelease(act.dataset.id); }
+      if (a === 'releases-check') { await api('/releases/check', { method: 'POST' }); toast('Checking your artists for new music…'); setTimeout(route, 1500); return; }
+      if (a === 'releases-unhide') { const r = await api('/releases/hidden', { method: 'DELETE' }); toast(r.restored ? `${plural(r.restored, 'release')} shown again` : 'Nothing was hidden'); return route(); }
       if (a === 'ep-play') { return playItems(S.lists[act.dataset.list].items); }
       if (a === 'ep-expand') { return act.classList.toggle('open'); }
       if (a === 'ep-download') { await api(`/episodes/${act.dataset.id}/download`, { method: 'POST' }); toast('Downloading to the server…'); act.outerHTML = '<span class="badge">Downloading…</span>'; return; }
@@ -818,7 +882,40 @@ document.addEventListener('drop', async e => {
 });
 
 // ------------------------------------------------------------------ views
+function relRow(list) {
+  if (!list || !list.length) return '';
+  S.releases = list;
+  const seen = store.get('releasesSeen', 0);
+  const fresh = list.filter(r => r.found_at > seen).length;
+  return `<h2 class="sec">New from your artists${fresh ? ` <span class="badge green">${fresh} new</span>` : ''} <a href="#/releases">Show all</a></h2>
+    <div class="grid">${list.slice(0, 8).map(r => releaseCard(r, seen)).join('')}</div>`;
+}
 const views = {
+  async releases(params) {
+    setGradient('#2b2a1a');
+    const d = await api('/releases');
+    S.releases = d.releases;
+    const seen = store.get('releasesSeen', 0);
+    setTimeout(() => store.set('releasesSeen', Math.floor(Date.now() / 1000)), 1500);
+    const kind = params.get('type') || '';
+    const list = d.releases.filter(r => !kind || r.release_type === kind);
+    const counts = t => d.releases.filter(r => r.release_type === t).length;
+    const chips = [['', 'All', d.releases.length], ['album', 'Albums', counts('album')], ['ep', 'EPs', counts('ep')], ['single', 'Singles', counts('single')]]
+      .filter(([k, , n]) => !k || n).map(([k, label, n]) => `<a class="chip small ${kind === k ? 'active' : ''}" href="#/releases${k ? '?type=' + k : ''}">${label} ${n}</a>`).join('');
+    const st = d.status;
+    const checking = st.running ? `Checking now: ${st.checked} of ${st.total} artists${st.current ? ` (${esc(st.current)})` : ''}.` : '';
+    const when = d.last_check ? `Last checked ${fmtDate(d.last_check)}; checked again every ${d.every_hours === 24 ? 'day' : `${d.every_hours} hours`}.` : 'The first check runs shortly after Waveshelf starts.';
+    if (st.running) setTimeout(() => { if (location.hash.startsWith('#/releases')) route(); }, 4000);
+    const intro = !d.enabled ? '<p class="error">New-release checks are off (NEW_RELEASES=false, or Deezer and Apple Music are missing from METADATA_SOURCES).</p>'
+      : `<p class="muted rel-intro">Albums, EPs and singles from the last ${d.days} days by artists in your library, plus ones announced for the next few months. Anything you already have is left out.
+        ${d.artists_followed ? `Following ${plural(d.artists_followed, 'artist')} on Deezer and Apple Music. ` : ''}${when} ${checking}</p>`;
+    const admin = S.me.is_admin ? `<button class="btn small" data-act="releases-check" ${st.running ? 'disabled' : ''}>Check now</button>` : '';
+    const body = list.length ? `<div class="grid">${list.map(r => releaseCard(r, seen)).join('')}</div>`
+      : `<div class="empty"><h3>${st.running || !d.last_check ? 'Looking for new music…' : 'Nothing new right now'}</h3>
+          <p>${st.running || !d.last_check ? 'This page fills in as your artists are checked.' : "When your artists put out something new, it'll show up here and on Home."}</p></div>`;
+    return `<h1 class="page">New releases</h1>${intro}
+      <div class="tabs rel-tabs">${chips}<span class="rel-tools">${admin}<button class="btn small" data-act="releases-unhide">Show hidden</button></span></div>${body}`;
+  },
   async home() {
     setGradient('#1d3b33');
     const d = await api('/home');
@@ -833,6 +930,7 @@ const views = {
     const topId = d.top_tracks.length ? registerList(d.top_tracks.map(trackItem)) : null;
     return `<h1 class="page greet">${greet}, ${esc(S.me.username)}</h1>
       <div class="quick">${quick.join('')}<a href="#" data-act="new-playlist" class="quick-new"><span class="liked-art">+</span>New playlist</a></div>
+      ${relRow(d.new_releases)}
       ${d.recent_plays.length ? `<h2 class="sec">Recently played</h2><div class="grid">${uniqueAlbums(d.recent_plays).slice(0, 8).map(t => albumCard({ id: t.album_id, title: t.album }, t.album_artist)).join('')}</div>` : ''}
       ${d.episodes.length ? `<h2 class="sec">New episodes <a href="#/podcasts">Show all</a></h2><div class="episodes">${d.episodes.slice(0, 4).map(e => episodeRow(e, { showPodcast: true, compact: true })).join('')}</div>` : ''}
       ${d.top_tracks.length ? `<h2 class="sec">Your top songs this month <a href="#" data-act="play-list" data-list="${topId}">Play all</a></h2>${trackList(d.top_tracks.slice(0, 5), { id: topId })}` : ''}

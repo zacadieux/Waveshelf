@@ -24,6 +24,7 @@ services:
       - SCAN_INTERVAL_MIN=60        # re-scan for new music every hour (0 = off)
       - PODCAST_REFRESH_HOURS=2     # check podcast feeds every 2 hours (0 = off)
       - PODCAST_KEEP_DAYS=7         # delete downloaded episodes a week after they're finished (0 = keep)
+      - NEW_RELEASES=true           # look for new albums/singles from your artists once a day
       - BACKUP_DAYS=1               # back up the database daily into <data>/backups (0 = off)
       - ALLOW_SIGNUP=false          # true = anyone can create an account from the login page
       - COOKIE_SECURE=false         # set true once you serve it over HTTPS

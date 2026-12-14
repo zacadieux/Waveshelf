@@ -359,6 +359,8 @@ def init() -> None:
             "track_id" not in conn.execute("SELECT sql FROM sqlite_master WHERE name='idx_plays_user'").fetchone()[0]:
         conn.execute("DROP INDEX idx_plays_user")
     conn.executescript(INDEXES)
+    from . import releases  # (imported here: releases imports this module)
+    releases.init(conn)
     conn.execute("PRAGMA optimize")
     # v2.1: display titles are now cleaned of video-site clutter -> re-read every file once.
     conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")

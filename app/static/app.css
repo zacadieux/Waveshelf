@@ -429,3 +429,24 @@ body.playing .play-btn.big .i-pause { display: block; }
   .card img, .card .hover-play { transition: none; }
   #queue-panel, .toast { animation: none; }
 }
+
+/* ---------------------------------------------------------------- new releases */
+.rel-card { cursor: pointer; }
+.rel-card .art { position: relative; }
+.badge.rel-new { position: absolute; z-index: 3; top: 10px; left: 10px; background: var(--brass); color: var(--walnut); box-shadow: 0 2px 8px rgba(0, 0, 0, .4); }
+.rel-sub { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; opacity: .85; }
+.rel-intro { max-width: 70ch; font-size: 14px; margin: -6px 0 18px; }
+.rel-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 22px; }
+.rel-tools { margin-left: auto; display: flex; gap: 8px; }
+.rel-modal { display: flex; gap: 16px; align-items: center; margin-bottom: 14px; }
+.rel-modal h3 { margin: 0 0 4px !important; }
+.rel-modal p { margin: 0; font-size: 14px; }
+.rel-cover { width: 112px; height: 112px; border-radius: 6px; object-fit: cover; flex: none; box-shadow: 0 8px 20px rgba(0, 0, 0, .45); }
+.rel-tracks { border-top: 1px solid var(--grain); padding-top: 8px; }
+.rel-track { display: grid; grid-template-columns: 34px 1fr auto; align-items: center; gap: 8px; padding: 4px 0; font-size: 14px; }
+.rel-play { width: 30px; height: 30px; }
+.rel-play svg { width: 16px; height: 16px; }
+.rel-play.on { color: var(--brass); }
+.rel-note { font-size: 12.5px; margin: 10px 0 0; }
+#modal:has(.rel-modal) { width: min(520px, 100%); }
+@media (max-width: 700px) { .mainnav a[data-nav="releases"] { display: none; } .rel-tools { margin-left: 0; } .rel-cover { width: 84px; height: 84px; } }
