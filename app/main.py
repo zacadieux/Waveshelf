@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, config, db, podcasts, scanner
+from . import auth, config, db, metadata, podcasts, scanner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -46,8 +46,11 @@ async def background_loop():
 async def lifespan(_app):
     db.init()
     log.info("Music folders: %s | data: %s | ffmpeg: %s", config.MUSIC_DIRS, config.DATA_DIR, FFMPEG or "not found")
+    metadata.start()
     if config.SCAN_ON_START:
         threading.Thread(target=scanner.scan, daemon=True).start()
+    elif config.METADATA_LOOKUP:
+        metadata.kick()
     task = asyncio.create_task(background_loop())
     yield
     task.cancel()
@@ -72,7 +75,7 @@ def admin_user(user: dict = Depends(current_user)) -> dict:
 
 TRACK_SQL = """
 SELECT t.id, t.title, t.duration, t.track_no, t.disc_no, t.year, t.genre, t.format, t.added_at,
-       a.id AS artist_id, a.name AS artist, al.id AS album_id, al.title AS album,
+       a.id AS artist_id, COALESCE(t.artist_credit, a.name) AS artist, al.id AS album_id, al.title AS album,
        aa.name AS album_artist, (l.track_id IS NOT NULL) AS liked
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
@@ -82,7 +85,8 @@ LEFT JOIN likes l ON l.track_id = t.id AND l.user_id = ?
 """
 
 ALBUM_SQL = """
-SELECT al.id, al.title, al.year, al.added_at, a.id AS artist_id, a.name AS artist,
+SELECT al.id, al.title, al.year, al.added_at, al.release_type, al.secondary_types, al.label, al.genre,
+       al.release_date, al.mb_status, al.mb_release_id, a.id AS artist_id, a.name AS artist,
        COUNT(t.id) AS track_count, COALESCE(SUM(t.duration), 0) AS duration
 FROM albums al JOIN artists a ON a.id = al.artist_id JOIN tracks t ON t.album_id = al.id
 """
@@ -157,7 +161,8 @@ def placeholder_svg(label: str, seed: str) -> Response:
 <rect width="300" height="300" fill="url(#g)"/>
 <text x="150" y="150" dy=".35em" text-anchor="middle" font-family="system-ui,sans-serif" font-size="110"
  font-weight="700" fill="rgba(255,255,255,.85)">{initials}</text></svg>"""
-    return Response(svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
+    # Short cache: real artwork may arrive from the online lookup shortly.
+    return Response(svg, media_type="image/svg+xml", headers={"Cache-Control": "no-cache"})
 
 
 # ---------------------------------------------------------------- auth
@@ -281,18 +286,19 @@ def home(user=Depends(current_user)):
 def artists(user=Depends(current_user)):
     with db.session() as conn:
         return rows(conn.execute(
-            "SELECT a.id, a.name, COUNT(DISTINCT al.id) AS album_count, MIN(al.id) AS cover_album "
+            "SELECT a.id, a.name, a.artist_type, a.image_path IS NOT NULL AS has_image, COUNT(DISTINCT al.id) AS album_count "
             "FROM artists a JOIN albums al ON al.artist_id = a.id GROUP BY a.id "
-            "ORDER BY CASE WHEN a.name LIKE 'The %' THEN SUBSTR(a.name, 5) ELSE a.name END COLLATE NOCASE"))
+            "ORDER BY COALESCE(a.sort_name, a.name) COLLATE NOCASE"))
 
 
 @app.get("/api/artists/{artist_id}")
 def artist(artist_id: int, user=Depends(current_user)):
     with db.session() as conn:
-        a = conn.execute("SELECT id, name FROM artists WHERE id=?", (artist_id,)).fetchone()
+        a = conn.execute("SELECT id, name, sort_name, mbid, artist_type, area, begin_year, end_year, genres, bio, bio_url, "
+                         "image_path IS NOT NULL AS has_image FROM artists WHERE id=?", (artist_id,)).fetchone()
         if not a:
             raise HTTPException(404, "Artist not found")
-        albums = rows(conn.execute(ALBUM_SQL + " WHERE al.artist_id=? GROUP BY al.id ORDER BY al.year DESC, al.title",
+        albums = rows(conn.execute(ALBUM_SQL + " WHERE al.artist_id=? GROUP BY al.id ORDER BY al.year DESC, al.sort_title",
                                    (artist_id,)))
         appears = rows(conn.execute(ALBUM_SQL + " WHERE al.artist_id<>? AND al.id IN "
                                     "(SELECT album_id FROM tracks WHERE artist_id=?) GROUP BY al.id ORDER BY al.year DESC",
@@ -305,12 +311,19 @@ def artist(artist_id: int, user=Depends(current_user)):
 
 
 @app.get("/api/albums")
-def albums(sort: str = "recent", limit: int = 5000, offset: int = 0, user=Depends(current_user)):
-    order = {"recent": "al.added_at DESC, al.id DESC", "name": "al.title COLLATE NOCASE",
-             "artist": "a.name COLLATE NOCASE, al.year", "year": "al.year DESC, al.title",
+def albums(sort: str = "recent", type: str | None = None, limit: int = 5000, offset: int = 0,
+           user=Depends(current_user)):
+    order = {"recent": "al.added_at DESC, al.id DESC", "name": "COALESCE(al.sort_title, al.title) COLLATE NOCASE",
+             "artist": "COALESCE(a.sort_name, a.name) COLLATE NOCASE, al.year, al.sort_title COLLATE NOCASE",
+             "year": "al.year IS NULL, al.year DESC, al.sort_title COLLATE NOCASE",
              "random": "RANDOM()"}.get(sort, "al.added_at DESC")
+    where = {"album": "WHERE al.release_type='Album' AND al.secondary_types IS NULL",
+             "single": "WHERE al.release_type IN ('Single','EP')",
+             "compilation": "WHERE al.secondary_types LIKE '%Compilation%' OR a.name='Various Artists'",
+             "live": "WHERE al.secondary_types LIKE '%Live%'",
+             "soundtrack": "WHERE al.secondary_types LIKE '%Soundtrack%'"}.get(type or "", "")
     with db.session() as conn:
-        return rows(conn.execute(ALBUM_SQL + f" GROUP BY al.id ORDER BY {order} LIMIT ? OFFSET ?", (limit, offset)))
+        return rows(conn.execute(ALBUM_SQL + f" {where} GROUP BY al.id ORDER BY {order} LIMIT ? OFFSET ?", (limit, offset)))
 
 
 @app.get("/api/albums/{album_id}")
@@ -326,8 +339,10 @@ def album(album_id: int, user=Depends(current_user)):
 
 @app.get("/api/tracks")
 def tracks(sort: str = "title", limit: int = 200, offset: int = 0, user=Depends(current_user)):
-    order = {"title": "t.title COLLATE NOCASE", "artist": "a.name COLLATE NOCASE, al.title, t.disc_no, t.track_no",
-             "album": "al.title COLLATE NOCASE, t.disc_no, t.track_no", "recent": "t.added_at DESC, t.id DESC",
+    order = {"title": "t.title COLLATE NOCASE",
+             "artist": "COALESCE(a.sort_name, a.name) COLLATE NOCASE, al.year, al.sort_title, t.disc_no, t.track_no",
+             "album": "COALESCE(al.sort_title, al.title) COLLATE NOCASE, t.disc_no, t.track_no",
+             "recent": "t.added_at DESC, t.id DESC",
              "random": "RANDOM()"}.get(sort, "t.title")
     with db.session() as conn:
         total = conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
@@ -423,21 +438,23 @@ def album_cover(album_id: int, user=Depends(current_user)):
         a = conn.execute("SELECT al.title, al.cover_path, ar.name FROM albums al JOIN artists ar ON ar.id=al.artist_id "
                          "WHERE al.id=?", (album_id,)).fetchone()
     if a and a["cover_path"] and os.path.exists(a["cover_path"]):
-        return FileResponse(a["cover_path"], headers={"Cache-Control": "private, max-age=86400"})
+        return FileResponse(a["cover_path"], headers={"Cache-Control": "private, max-age=600"})
     return placeholder_svg(a["title"] if a else "?", f"album{album_id}")
 
 
 @app.get("/api/covers/artist/{artist_id}")
 def artist_cover(artist_id: int, user=Depends(current_user)):
     with db.session() as conn:
-        a = conn.execute("SELECT name FROM artists WHERE id=?", (artist_id,)).fetchone()
+        a = conn.execute("SELECT name, image_path FROM artists WHERE id=?", (artist_id,)).fetchone()
+        if a and a["image_path"] and os.path.exists(a["image_path"]):
+            return FileResponse(a["image_path"], headers={"Cache-Control": "private, max-age=600"})
         al = conn.execute("SELECT cover_path FROM albums WHERE artist_id=? AND cover_path IS NOT NULL "
                           "ORDER BY year DESC LIMIT 1", (artist_id,)).fetchone()
         if not al:
             al = conn.execute("SELECT al.cover_path FROM tracks t JOIN albums al ON al.id=t.album_id "
                               "WHERE t.artist_id=? AND al.cover_path IS NOT NULL LIMIT 1", (artist_id,)).fetchone()
     if al and os.path.exists(al["cover_path"]):
-        return FileResponse(al["cover_path"], headers={"Cache-Control": "private, max-age=86400"})
+        return FileResponse(al["cover_path"], headers={"Cache-Control": "private, max-age=600"})
     return placeholder_svg(a["name"] if a else "?", f"artist{artist_id}")
 
 
@@ -446,7 +463,7 @@ def podcast_cover(podcast_id: int, user=Depends(current_user)):
     with db.session() as conn:
         p = conn.execute("SELECT title, image_url FROM podcasts WHERE id=?", (podcast_id,)).fetchone()
     if p and p["image_url"]:
-        return RedirectResponse(p["image_url"], headers={"Cache-Control": "private, max-age=86400"})
+        return RedirectResponse(p["image_url"], headers={"Cache-Control": "private, max-age=600"})
     return placeholder_svg(p["title"] if p and p["title"] else "Podcast", f"pod{podcast_id}")
 
 
@@ -781,6 +798,64 @@ def admin_delete_user(uid: int, user=Depends(admin_user)):
         raise HTTPException(400, "You can't delete yourself")
     with db.session() as conn:
         conn.execute("DELETE FROM users WHERE id=?", (uid,))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- online music info (admin)
+class RunIn(BaseModel):
+    retry_failed: bool = False
+
+
+class MatchIn(BaseModel):
+    release_id: str
+
+
+def _online(fn):
+    try:
+        return fn()
+    except metadata.Offline as exc:
+        raise HTTPException(502, f"Can't reach MusicBrainz from the server: {exc}")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/admin/metadata")
+def metadata_status(user=Depends(admin_user)):
+    with db.session() as conn:
+        return metadata.summary(conn)
+
+
+@app.post("/api/admin/metadata/run")
+def metadata_run(body: RunIn, user=Depends(admin_user)):
+    if not config.METADATA_LOOKUP:
+        raise HTTPException(400, "Online lookup is turned off (METADATA_LOOKUP=false)")
+    metadata.kick(retry_failed=body.retry_failed)
+    return {"ok": True}
+
+
+@app.get("/api/albums/{album_id}/candidates")
+def album_candidates(album_id: int, q: str | None = None, artist: str | None = None, user=Depends(admin_user)):
+    return _online(lambda: metadata.candidates(album_id, q or None, artist))
+
+
+@app.post("/api/albums/{album_id}/match")
+def album_match(album_id: int, body: MatchIn, user=Depends(admin_user)):
+    new_id = _online(lambda: metadata.apply_manual(album_id, body.release_id.strip()))
+    return {"id": new_id}
+
+
+@app.post("/api/albums/{album_id}/reset")
+def album_reset(album_id: int, user=Depends(admin_user)):
+    metadata.reset_album(album_id)
+    return {"ok": True}
+
+
+@app.post("/api/albums/{album_id}/relookup")
+def album_relookup(album_id: int, user=Depends(admin_user)):
+    with db.session() as conn:
+        conn.execute("UPDATE albums SET mb_status=NULL WHERE id=?", (album_id,))
+        conn.execute("UPDATE tracks SET mb_status=NULL WHERE album_id=? AND mb_recording_id IS NULL", (album_id,))
+    metadata.kick()
     return {"ok": True}
 
 

@@ -20,4 +20,8 @@ services:
       - PODCAST_REFRESH_HOURS=2     # check podcast feeds every 2 hours (0 = off)
       - ALLOW_SIGNUP=false          # true = anyone can create an account from the login page
       - COOKIE_SECURE=false         # set true once you serve it over HTTPS
+      - METADATA_LOOKUP=true        # look up proper album/artist info on MusicBrainz
+      - FETCH_COVERS=missing        # online album art: missing | always | never
+      - ARTIST_INFO=true            # artist photos + bios from Wikipedia
+      # - ACOUSTID_API_KEY=xxxx     # optional: recognise untagged files by sound (free key: acoustid.org/new-application)
       - TZ=America/New_York

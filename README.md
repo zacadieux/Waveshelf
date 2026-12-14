@@ -13,6 +13,15 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - Optional on-the-fly transcoding with ffmpeg (320/192/128/96 kbps) to save data on phones. Formats browsers can't play, such as WMA and AIFF, are converted automatically.
 - New files are picked up by an hourly re-scan, or press **Scan** in Settings
 
+**Online music info (automatic)**
+- Every album is matched against [MusicBrainz](https://musicbrainz.org) for correct titles, spelling, track and disc numbers, the original release year, release type (album, single, EP, live, compilation, soundtrack), record label and genre
+- Proper sorting: artists use their official sort names ("The Beatles" files under **B**), and discographies are grouped into Albums, Singles & EPs, Live and Compilations, like Spotify
+- Files without tags are identified from their file name ("Artist - Title.mp3"), or from their sound if you add an AcoustID key
+- Missing album art is downloaded from the Cover Art Archive. Artist pages get a photo, band facts and a short bio from Wikipedia.
+- Featured artists are credited properly: "Get Lucky" stays under Daft Punk and shows "feat. Pharrell Williams & Nile Rodgers"
+- **Your music files are never modified.** Results are stored in the database and survive re-scans.
+- Wrong match? Open the album's **⋯** menu (admins) to pick the right release, look it up again, or keep your own file tags.
+
 **Podcasts**
 - Search the Apple Podcasts directory, or paste any RSS feed URL
 - Feeds are refreshed automatically, and new episodes appear on Home
@@ -89,6 +98,13 @@ All configuration is done with environment variables.
 | `ALLOW_SIGNUP` | `false` | Let people create accounts from the login page |
 | `COOKIE_SECURE` | `false` | Set to `true` when served over HTTPS |
 | `SESSION_DAYS` | `90` | How long a login lasts |
+| `METADATA_LOOKUP` | `true` | Look up album/artist info online |
+| `FETCH_COVERS` | `missing` | Online album art: `missing` (only when you have none), `always` (prefer official art), `never` |
+| `ARTIST_INFO` | `true` | Artist photos and bios from Wikidata/Wikipedia |
+| `WIKI_LANG` | `en` | Wikipedia language for artist bios |
+| `ACOUSTID_API_KEY` | – | Optional: identifies untagged songs by their sound. Get a free key at [acoustid.org](https://acoustid.org/new-application). The Docker image already includes `fpcalc`. |
+
+**About the first lookup:** MusicBrainz allows about one request per second, and each album takes 2–3 requests. A library of 1,000 albums takes roughly an hour the first time. After that, only new music is looked up. Progress is shown under **Settings → Online music info**, and you can keep listening while it runs.
 
 ## Putting it on a domain with HTTPS (e.g. music.cadicarp.com)
 
@@ -122,7 +138,7 @@ Once it's on HTTPS, set `COOKIE_SECURE=true`.
 
 ## Tips
 
-- **Tag your files.** Artist, album, album artist, track number and year give the best results. [MusicBrainz Picard](https://picard.musicbrainz.org/) can fix a messy library in bulk.
+- **Tag your files.** Good tags still make matching faster and more accurate. Albums tagged with [MusicBrainz Picard](https://picard.musicbrainz.org/) are matched instantly by their release ID, with no searching.
 - If you rename or move files, the next scan treats them as new songs, so they drop out of playlists and likes.
 - If a drive is unplugged or a music folder is empty during a scan, Waveshelf skips that folder instead of deleting its songs from the library.
 - **Full rescan** in Settings re-reads every tag and all artwork. Use it after a big retagging session.
@@ -134,6 +150,7 @@ Once it's on HTTPS, set `COOKIE_SECURE=true`.
 app/
   main.py       API routes, streaming, transcoding
   scanner.py    library scanner (mutagen)
+  metadata.py   MusicBrainz / Cover Art Archive / Wikipedia / AcoustID lookups
   podcasts.py   RSS feeds, directory search, downloads
   auth.py       passwords (PBKDF2) and sessions
   db.py         SQLite schema

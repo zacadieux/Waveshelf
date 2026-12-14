@@ -86,7 +86,7 @@ h2.sec a { font-size: 13px; color: var(--muted); font-weight: 700; }
 /* ---------- header (album / playlist / artist) */
 .hero { display: flex; align-items: flex-end; gap: 26px; padding: 18px 0 24px; }
 .hero img { width: 220px; height: 220px; object-fit: cover; border-radius: 8px; box-shadow: 0 12px 40px rgba(0,0,0,.55); flex: none; background: #222; }
-.hero.round img { border-radius: 50%; }
+.hero.hero-round img { border-radius: 50%; }
 .hero .kind { font-size: 13px; font-weight: 700; }
 .hero h1 { font-size: clamp(30px, 5vw, 64px); margin: 6px 0 12px; line-height: 1.02; letter-spacing: -1.5px; word-break: break-word; }
 .hero .meta { font-size: 14px; color: var(--muted); }
@@ -161,6 +161,18 @@ select, .field { background: var(--card-hi); border: 1px solid var(--line); bord
 .bar i { display: block; height: 100%; background: var(--accent); }
 .badge { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 4px; background: var(--card-hi); color: var(--muted); }
 .badge.green { background: rgba(61,220,151,.15); color: var(--accent); }
+
+/* ---------- album / artist info */
+.release-foot { color: var(--muted); font-size: 13px; padding: 22px 12px 0; line-height: 1.6; }
+.about { display: flex; gap: 24px; background: var(--panel); border-radius: var(--radius); padding: 22px; max-width: 900px; align-items: flex-start; }
+.about img { width: 180px; height: 180px; object-fit: cover; border-radius: 10px; flex: none; }
+.about p { color: #c9d0d6; line-height: 1.6; margin: 10px 0 12px; }
+.genres { display: flex; gap: 8px; flex-wrap: wrap; }
+.genres .chip { font-size: 12px; padding: 5px 12px; cursor: default; }
+.chip.small { padding: 6px 12px; font-size: 13px; }
+.type-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.modal-list button img { object-fit: cover; flex: none; }
+@media (max-width: 860px) { .about { flex-direction: column; } .about img { width: 120px; height: 120px; } }
 
 /* ---------- settings */
 .panel { background: var(--panel); border-radius: var(--radius); padding: 20px 22px; margin-bottom: 18px; max-width: 820px; }

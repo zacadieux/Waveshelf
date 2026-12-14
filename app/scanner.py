@@ -67,6 +67,9 @@ def read_tags(path: str) -> dict:
     album = _first(tags, "album", "WM/AlbumTitle")
     return {
         "title": _first(tags, "title", "Title") or base,
+        "title_from_file": not _first(tags, "title", "Title"),
+        "mb_album_id": _first(tags, "musicbrainz_albumid", "MusicBrainz/Album Id"),
+        "mb_track_id": _first(tags, "musicbrainz_trackid", "MusicBrainz/Track Id"),
         "artist": artist,
         "albumartist": _first(tags, "albumartist", "album artist", "album_artist", "WM/AlbumArtist"),
         "album": album or folder or "Unknown Album",
@@ -138,28 +141,42 @@ def _save_cover(album_id: int, data: bytes) -> str:
 
 
 def _artist_id(conn, name: str, cache: dict) -> int:
+    """Raw tag artist name -> artist row (follows merges made by the online lookup)."""
     if name in cache:
         return cache[name]
-    row = conn.execute("SELECT id FROM artists WHERE name=?", (name,)).fetchone()
-    aid = row["id"] if row else conn.execute("INSERT INTO artists(name) VALUES(?)", (name,)).lastrowid
+    row = conn.execute("SELECT artist_id FROM artist_keys k JOIN artists a ON a.id=k.artist_id WHERE k.name=?",
+                       (name,)).fetchone()
+    if row:
+        aid = row["artist_id"]
+    else:
+        row = conn.execute("SELECT id FROM artists WHERE name=?", (name,)).fetchone()
+        aid = row["id"] if row else conn.execute("INSERT INTO artists(name, sort_name) VALUES(?,?)",
+                                                 (name, db.sort_key_text(name))).lastrowid
+        conn.execute("INSERT OR REPLACE INTO artist_keys(name, artist_id) VALUES(?,?)", (name, aid))
     cache[name] = aid
     return aid
 
 
-def _album_id(conn, title: str, artist_id: int, year, cache: dict) -> int:
-    key = (title, artist_id)
+def _album_id(conn, title: str, album_artist: str, artist_id: int, year, cache: dict) -> int:
+    """Raw (album title, album artist) -> album row (follows merges made by the online lookup)."""
+    key = f"{title}\x1f{album_artist}"
     if key in cache:
         return cache[key]
-    row = conn.execute("SELECT id, year FROM albums WHERE title=? AND artist_id=?", key).fetchone()
+    row = conn.execute("SELECT a.id, a.year FROM album_keys k JOIN albums a ON a.id=k.album_id WHERE k.key=?",
+                       (key,)).fetchone()
     if row:
         aid = row["id"]
         if year and not row["year"]:
             conn.execute("UPDATE albums SET year=? WHERE id=?", (year, aid))
     else:
-        aid = conn.execute("INSERT INTO albums(title,artist_id,year,added_at) VALUES(?,?,?,?)",
-                           (title, artist_id, year, int(time.time()))).lastrowid
+        aid = conn.execute("INSERT INTO albums(title, sort_title, artist_id, year, added_at) VALUES(?,?,?,?,?)",
+                           (title, db.sort_key_text(title), artist_id, year, int(time.time()))).lastrowid
+        conn.execute("INSERT OR REPLACE INTO album_keys(key, album_id) VALUES(?,?)", (key, aid))
     cache[key] = aid
     return aid
+
+
+TAG_FIELDS = ("title", "artist", "album", "albumartist")
 
 
 def _process_dir(conn, directory, files, existing, caches, full):
@@ -197,23 +214,47 @@ def _process_dir(conn, directory, files, existing, caches, full):
             else m["artist"])
         artist_id = _artist_id(conn, m["artist"], caches["artist"])
         album_artist_id = _artist_id(conn, album_artist, caches["artist"])
-        album_id = _album_id(conn, m["album"], album_artist_id, m["year"], caches["album"])
+        album_id = _album_id(conn, m["album"], album_artist, album_artist_id, m["year"], caches["album"])
         st = stats[path]
-        values = (m["title"], artist_id, album_id, m["track_no"], m["disc_no"], m["duration"],
-                  m["genre"], m["year"], m["format"], st.st_size, int(st.st_mtime))
-        if path in existing:
-            conn.execute("UPDATE tracks SET title=?,artist_id=?,album_id=?,track_no=?,disc_no=?,duration=?,"
-                         "genre=?,year=?,format=?,size=?,mtime=? WHERE id=?", values + (existing[path]["id"],))
+        raw = (m["title"], m["artist"], m["album"], m["albumartist"], m["track_no"], m["disc_no"], m["year"],
+               m["genre"], m["mb_album_id"], m["mb_track_id"], int(m["album_from_folder"]))
+        tech = (m["duration"], m["format"], st.st_size, int(st.st_mtime))
+        display = (m["title"], artist_id, album_id, m["track_no"], m["disc_no"], m["genre"], m["year"])
+        ex = existing.get(path)
+        if ex:
+            old = conn.execute("SELECT tag_title, tag_artist, tag_album, tag_albumartist, mb_recording_id, album_id "
+                               "FROM tracks WHERE id=?", (ex["id"],)).fetchone()
+            retagged = old["tag_title"] is not None and (
+                (old["tag_title"], old["tag_artist"], old["tag_album"], old["tag_albumartist"])
+                != (m["title"], m["artist"], m["album"], m["albumartist"]))
+            conn.execute("UPDATE tracks SET tag_title=?,tag_artist=?,tag_album=?,tag_albumartist=?,tag_track_no=?,"
+                         "tag_disc_no=?,tag_year=?,tag_genre=?,tag_mb_album_id=?,tag_mb_track_id=?,album_from_folder=?,"
+                         "duration=?,format=?,size=?,mtime=? WHERE id=?", raw + tech + (ex["id"],))
+            if old["mb_recording_id"] and not retagged:
+                pass  # matched online: keep the looked-up title/artist/album/numbers
+            else:
+                conn.execute("UPDATE tracks SET title=?,artist_id=?,album_id=?,track_no=?,disc_no=?,genre=?,year=?,"
+                             "artist_credit=NULL,mb_recording_id=NULL,"
+                             "mb_status=CASE WHEN ? THEN NULL ELSE mb_status END WHERE id=?",
+                             display + (int(retagged or not old["mb_recording_id"] and old["album_id"] != album_id), ex["id"]))
+                if retagged or old["album_id"] != album_id:
+                    conn.execute("UPDATE albums SET mb_status=NULL WHERE id=? AND COALESCE(mb_status,'') "
+                                 "NOT IN ('ignored','manual')", (album_id,))
             status["updated"] += 1
         else:
-            conn.execute("INSERT INTO tracks(title,artist_id,album_id,track_no,disc_no,duration,genre,year,"
-                         "format,size,mtime,path,added_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                         values + (path, now))
+            conn.execute("INSERT INTO tracks(title,artist_id,album_id,track_no,disc_no,genre,year,"
+                         "tag_title,tag_artist,tag_album,tag_albumartist,tag_track_no,tag_disc_no,tag_year,tag_genre,"
+                         "tag_mb_album_id,tag_mb_track_id,album_from_folder,duration,format,size,mtime,path,added_at) "
+                         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         display + raw + tech + (path, now))
+            # New file in an album that was already looked up -> look it up again (fills in the new track).
+            conn.execute("UPDATE albums SET mb_status=NULL WHERE id=? AND mb_status='matched'", (album_id,))
             status["added"] += 1
 
         if album_id not in caches["covered"]:
-            row = conn.execute("SELECT cover_path FROM albums WHERE id=?", (album_id,)).fetchone()
-            if row["cover_path"] and os.path.exists(row["cover_path"]) and not full:
+            row = conn.execute("SELECT cover_path, cover_source FROM albums WHERE id=?", (album_id,)).fetchone()
+            has_cover = row["cover_path"] and os.path.exists(row["cover_path"])
+            if has_cover and not full:
                 caches["covered"].add(album_id)
             else:
                 if not folder_cover_checked:
@@ -227,7 +268,8 @@ def _process_dir(conn, directory, files, existing, caches, full):
                     except OSError:
                         data = None
                 if data:
-                    conn.execute("UPDATE albums SET cover_path=? WHERE id=?", (_save_cover(album_id, data), album_id))
+                    conn.execute("UPDATE albums SET cover_path=?, cover_source='file' WHERE id=?",
+                                 (_save_cover(album_id, data), album_id))
                     caches["covered"].add(album_id)
     return list(stats.keys())
 
@@ -240,6 +282,8 @@ def scan(full: bool = False) -> None:
                       started=int(time.time()), finished=None, current="")
         conn = db.connect()
         try:
+            if db.get_meta(conn, "needs_full_scan") == "1":
+                full = True
             existing = {r["path"]: dict(r) for r in conn.execute("SELECT id, path, mtime, size FROM tracks")}
             caches = {"artist": {}, "album": {}, "covered": set()}
             seen = set()
@@ -274,7 +318,10 @@ def scan(full: bool = False) -> None:
                 conn.execute("DELETE FROM albums WHERE id=?", (row["id"],))
             conn.execute("DELETE FROM artists WHERE id NOT IN (SELECT artist_id FROM tracks) "
                          "AND id NOT IN (SELECT artist_id FROM albums)")
+            conn.execute("DELETE FROM album_keys WHERE album_id NOT IN (SELECT id FROM albums)")
+            conn.execute("DELETE FROM artist_keys WHERE artist_id NOT IN (SELECT id FROM artists)")
             db.set_meta(conn, "last_scan", int(time.time()))
+            db.set_meta(conn, "needs_full_scan", "0")
             conn.commit()
         finally:
             conn.close()
@@ -284,3 +331,11 @@ def scan(full: bool = False) -> None:
     finally:
         status.update(running=False, finished=int(time.time()), current="")
         _lock.release()
+        for hook in after_scan:
+            try:
+                hook()
+            except Exception:
+                log.exception("After-scan hook failed")
+
+
+after_scan: list = []  # callables run when a scan finishes (e.g. start the online lookup)

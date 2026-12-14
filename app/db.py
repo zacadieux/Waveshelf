@@ -1,9 +1,48 @@
-"""SQLite storage."""
-import os
+"""SQLite storage and schema migrations."""
+import logging
+import re
 import sqlite3
 from contextlib import contextmanager
 
 from . import config
+
+log = logging.getLogger("waveshelf.db")
+SCHEMA_VERSION = 2
+
+# Columns shared by fresh installs and the v1 -> v2 migration.
+ALBUMS_TABLE = """
+CREATE TABLE {name} (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    sort_title TEXT,
+    artist_id INTEGER NOT NULL REFERENCES artists(id),
+    year INTEGER,
+    release_date TEXT,
+    release_type TEXT,
+    secondary_types TEXT,
+    label TEXT,
+    genre TEXT,
+    cover_path TEXT,
+    cover_source TEXT,
+    added_at INTEGER NOT NULL,
+    mb_release_id TEXT,
+    mb_release_group_id TEXT,
+    mb_status TEXT,
+    mb_checked INTEGER,
+    mb_score REAL
+)"""
+
+ARTIST_COLUMNS = [
+    ("sort_name", "TEXT"), ("mbid", "TEXT"), ("artist_type", "TEXT"), ("area", "TEXT"),
+    ("begin_year", "INTEGER"), ("end_year", "INTEGER"), ("genres", "TEXT"), ("bio", "TEXT"),
+    ("bio_url", "TEXT"), ("image_path", "TEXT"), ("info_status", "TEXT"), ("info_checked", "INTEGER"),
+]
+TRACK_COLUMNS = [
+    ("tag_title", "TEXT"), ("tag_artist", "TEXT"), ("tag_album", "TEXT"), ("tag_albumartist", "TEXT"),
+    ("tag_track_no", "INTEGER"), ("tag_disc_no", "INTEGER"), ("tag_year", "INTEGER"), ("tag_genre", "TEXT"),
+    ("tag_mb_album_id", "TEXT"), ("tag_mb_track_id", "TEXT"), ("album_from_folder", "INTEGER DEFAULT 0"),
+    ("mb_recording_id", "TEXT"), ("mb_status", "TEXT"), ("artist_credit", "TEXT"),
+]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -21,15 +60,16 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS artists (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE
+    {artist_cols}
 );
-CREATE TABLE IF NOT EXISTS albums (
-    id INTEGER PRIMARY KEY,
-    title TEXT NOT NULL,
-    artist_id INTEGER NOT NULL REFERENCES artists(id),
-    year INTEGER,
-    cover_path TEXT,
-    added_at INTEGER NOT NULL,
-    UNIQUE(title, artist_id)
+CREATE TABLE IF NOT EXISTS artist_keys (
+    name TEXT PRIMARY KEY,
+    artist_id INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE
+);
+{albums};
+CREATE TABLE IF NOT EXISTS album_keys (
+    key TEXT PRIMARY KEY,
+    album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS tracks (
     id INTEGER PRIMARY KEY,
@@ -46,11 +86,8 @@ CREATE TABLE IF NOT EXISTS tracks (
     size INTEGER,
     mtime INTEGER,
     added_at INTEGER NOT NULL
+    {track_cols}
 );
-CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album_id);
-CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist_id);
-CREATE INDEX IF NOT EXISTS idx_albums_artist ON albums(artist_id);
-
 CREATE TABLE IF NOT EXISTS likes (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -71,15 +108,12 @@ CREATE TABLE IF NOT EXISTS playlist_tracks (
     position INTEGER NOT NULL,
     added_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_pt_playlist ON playlist_tracks(playlist_id, position);
 CREATE TABLE IF NOT EXISTS plays (
     id INTEGER PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
     played_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_plays_user ON plays(user_id, played_at);
-
 CREATE TABLE IF NOT EXISTS podcasts (
     id INTEGER PRIMARY KEY,
     feed_url TEXT NOT NULL UNIQUE,
@@ -112,7 +146,6 @@ CREATE TABLE IF NOT EXISTS episodes (
     download_status TEXT,
     UNIQUE(podcast_id, guid)
 );
-CREATE INDEX IF NOT EXISTS idx_ep_podcast ON episodes(podcast_id, pub_date);
 CREATE TABLE IF NOT EXISTS episode_progress (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
@@ -125,7 +158,33 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+""".format(
+    artist_cols="".join(f",\n    {c} {t}" for c, t in ARTIST_COLUMNS),
+    track_cols="".join(f",\n    {c} {t}" for c, t in TRACK_COLUMNS),
+    albums=ALBUMS_TABLE.format(name="IF NOT EXISTS albums"),
+)
+
+INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album_id);
+CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist_id);
+CREATE INDEX IF NOT EXISTS idx_tracks_mbstatus ON tracks(mb_status);
+CREATE INDEX IF NOT EXISTS idx_albums_artist ON albums(artist_id);
+CREATE INDEX IF NOT EXISTS idx_albums_mbrel ON albums(mb_release_id);
+CREATE INDEX IF NOT EXISTS idx_albums_mbstatus ON albums(mb_status);
+CREATE INDEX IF NOT EXISTS idx_artists_mbid ON artists(mbid);
+CREATE INDEX IF NOT EXISTS idx_pt_playlist ON playlist_tracks(playlist_id, position);
+CREATE INDEX IF NOT EXISTS idx_plays_user ON plays(user_id, played_at);
+CREATE INDEX IF NOT EXISTS idx_ep_podcast ON episodes(podcast_id, pub_date);
 """
+
+ARTICLE_RE = re.compile(r"^(the|a|an)\s+(.+)$", re.I)
+
+
+def sort_key_text(text: str) -> str:
+    """'The Beatles' -> 'Beatles, The' (used until MusicBrainz supplies a proper sort name)."""
+    text = (text or "").strip()
+    m = ARTICLE_RE.match(text)
+    return f"{m.group(2)}, {m.group(1)}" if m else text
 
 
 def connect() -> sqlite3.Connection:
@@ -149,13 +208,73 @@ def session():
         conn.close()
 
 
+def _columns(conn, table):
+    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _migrate_v1(conn):
+    """v1 (first release) -> v2: lookup fields, raw tag columns, album/artist key tables."""
+    log.info("Upgrading database to version 2 (online music info)")
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("BEGIN")
+    have = _columns(conn, "artists")
+    for col, typ in ARTIST_COLUMNS:
+        if col not in have:
+            conn.execute(f"ALTER TABLE artists ADD COLUMN {col} {typ}")
+    for row in conn.execute("SELECT id, name FROM artists").fetchall():
+        conn.execute("UPDATE artists SET sort_name=? WHERE id=?", (sort_key_text(row["name"]), row["id"]))
+    conn.execute("CREATE TABLE IF NOT EXISTS artist_keys (name TEXT PRIMARY KEY, "
+                 "artist_id INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE)")
+    conn.execute("INSERT OR IGNORE INTO artist_keys(name, artist_id) SELECT name, id FROM artists")
+
+    conn.execute(ALBUMS_TABLE.format(name="albums_v2"))
+    conn.execute("INSERT INTO albums_v2(id, title, artist_id, year, cover_path, cover_source, added_at) "
+                 "SELECT id, title, artist_id, year, cover_path, CASE WHEN cover_path IS NOT NULL THEN 'file' END, "
+                 "added_at FROM albums")
+    conn.execute("CREATE TABLE IF NOT EXISTS album_keys (key TEXT PRIMARY KEY, "
+                 "album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE)")
+    conn.execute("INSERT OR IGNORE INTO album_keys(key, album_id) "
+                 "SELECT al.title || char(31) || a.name, al.id FROM albums al JOIN artists a ON a.id = al.artist_id")
+    conn.execute("DROP TABLE albums")
+    conn.execute("ALTER TABLE albums_v2 RENAME TO albums")
+    for row in conn.execute("SELECT id, title FROM albums").fetchall():
+        conn.execute("UPDATE albums SET sort_title=? WHERE id=?", (sort_key_text(row["title"]), row["id"]))
+
+    have = _columns(conn, "tracks")
+    for col, typ in TRACK_COLUMNS:
+        if col not in have:
+            conn.execute(f"ALTER TABLE tracks ADD COLUMN {col} {typ}")
+    # The next scan fills the raw tag columns from the files themselves.
+    conn.execute("INSERT INTO meta(key, value) VALUES('needs_full_scan', '1') "
+                 "ON CONFLICT(key) DO UPDATE SET value='1'")
+    conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys=ON")
+    problems = conn.execute("PRAGMA foreign_key_check").fetchall()
+    if problems:
+        log.warning("Foreign key check after migration reported %d issue(s)", len(problems))
+
+
 def init() -> None:
+    import os
     for d in (config.DATA_DIR, config.COVER_DIR, config.PODCAST_DIR):
         os.makedirs(d, exist_ok=True)
-    conn = connect()
+    conn = sqlite3.connect(config.DB_PATH, timeout=30, isolation_level=None)
+    conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    existing = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='albums'").fetchone()
+    if existing and version < 2:
+        conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+        _migrate_v1(conn)
     conn.executescript(SCHEMA)
-    conn.commit()
+    for table, cols in (("artists", ARTIST_COLUMNS), ("tracks", TRACK_COLUMNS)):  # columns added in later versions
+        have = _columns(conn, table)
+        for col, typ in cols:
+            if col not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+    conn.executescript(INDEXES)
+    conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     conn.close()
 
 

@@ -462,6 +462,27 @@ async function removeFromPlaylist(list, i) {
 
 // ------------------------------------------------------------------ rendering helpers
 const coverUrl = { album: id => `/api/covers/album/${id}`, artist: id => `/api/covers/artist/${id}`, podcast: id => `/api/covers/podcast/${id}` };
+function releaseKind(a) {
+  const sec = (a.secondary_types || '').split(',').map(x => x.trim()).filter(Boolean);
+  if (sec.includes('Compilation') || a.artist === 'Various Artists') return 'Compilation';
+  if (sec.includes('Live')) return 'Live album';
+  if (sec.includes('Soundtrack')) return 'Soundtrack';
+  if (sec.includes('Remix')) return 'Remix album';
+  if (a.release_type === 'Single') return 'Single';
+  if (a.release_type === 'EP') return 'EP';
+  return 'Album';
+}
+function discGroup(a) {
+  const k = releaseKind(a);
+  return k === 'Album' ? 'Albums' : (k === 'Single' || k === 'EP') ? 'Singles & EPs' : k === 'Compilation' ? 'Compilations'
+    : k === 'Live album' ? 'Live' : 'More releases';
+}
+function fullDate(d) {
+  if (!d) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(d)) return new Date(d + 'T12:00:00').toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+  if (/^\d{4}-\d{2}$/.test(d)) return new Date(d + '-15T12:00:00').toLocaleDateString(undefined, { year: 'numeric', month: 'long' });
+  return d;
+}
 function albumCard(a, sub) {
   return `<div class="card" data-href="#/album/${a.id}"><div class="art"><img src="${coverUrl.album(a.id)}" alt="" loading="lazy">
     <button class="fab hover-play" data-act="play-album" data-id="${a.id}" title="Play">${ICON.play}</button></div>
@@ -663,9 +684,13 @@ const views = {
     if (tab === 'albums') {
       const sort = params.get('sort') || store.get('albumSort', 'recent');
       store.set('albumSort', sort);
-      const albums = await api('/albums?sort=' + sort);
-      extra = sortSelect(['recent:Recently added', 'name:Name', 'artist:Artist', 'year:Year', 'random:Random'], sort, 'albums');
-      body = albums.length ? `<div class="grid">${albums.map(a => albumCard(a)).join('')}</div>` : emptyLib();
+      const type = params.get('type') || '';
+      const albums = await api(`/albums?sort=${sort}${type ? '&type=' + type : ''}`);
+      const types = [['', 'All'], ['album', 'Albums'], ['single', 'Singles & EPs'], ['compilation', 'Compilations'], ['live', 'Live'], ['soundtrack', 'Soundtracks']];
+      extra = `<span class="type-chips">${types.map(([v, l]) => `<a class="chip small ${v === type ? 'active' : ''}" href="#/library/albums?sort=${sort}${v ? '&type=' + v : ''}">${l}</a>`).join('')}</span>`
+        + sortSelect(['recent:Recently added', 'name:Name', 'artist:Artist', 'year:Year', 'random:Random'], sort, 'albums');
+      body = albums.length ? `<div class="grid">${albums.map(a => albumCard(a, sort === 'year' || sort === 'artist' ? `${a.year || '—'} · ${a.artist}` : undefined)).join('')}</div>`
+        : type ? '<div class="empty"><h3>Nothing here</h3><p>Release types come from the online lookup; unmatched albums only show under “All”.</p></div>' : emptyLib();
     } else if (tab === 'artists') {
       const artists = await api('/artists');
       body = artists.length ? `<div class="grid">${artists.map(artistCard).join('')}</div>` : emptyLib();
@@ -692,12 +717,19 @@ const views = {
     const a = await api('/albums/' + id);
     const listId = registerList([]);
     gradientFromImage(coverUrl.album(a.id));
-    const genre = a.tracks.find(t => t.genre)?.genre;
+    const genre = a.genre || a.tracks.find(t => t.genre)?.genre;
+    const admin = S.me.is_admin;
+    const lookup = !admin ? '' : a.mb_status === 'not_found' ? '<span class="badge" title="No match found on MusicBrainz">Not found online</span>'
+      : a.mb_status === 'ignored' ? '<span class="badge" title="Online lookup is off for this album">Using file tags</span>'
+        : !a.mb_status ? '<span class="badge">Looking up…</span>' : '';
     return `<div class="hero"><img src="${coverUrl.album(a.id)}" alt=""><div>
-        <div class="kind">Album</div><h1>${esc(a.title)}</h1>
+        <div class="kind">${releaseKind(a)}</div><h1>${esc(a.title)}</h1>
         <div class="meta"><a href="#/artist/${a.artist_id}"><b>${esc(a.artist)}</b></a>${a.year ? ' · ' + a.year : ''}${genre ? ' · ' + esc(genre) : ''} · ${plural(a.track_count, 'song')}, ${fmtLong(a.duration)}</div></div></div>
-      ${listActions(listId)}
-      ${trackList(a.tracks, { id: listId, showAlbum: false, showCover: false, numbering: 'track', discs: true })}`;
+      <div class="actions">${listActions(listId).replace(/^<div class="actions">|<\/div>$/g, '')}
+        ${admin ? `<button class="icon-btn" id="album-more" title="Album info options" style="font-size:22px">⋯</button>` : ''}${lookup}</div>
+      ${trackList(a.tracks, { id: listId, showAlbum: false, showCover: false, numbering: 'track', discs: true })}
+      ${a.release_date || a.label ? `<div class="release-foot">${a.release_date ? `<div>${esc(fullDate(a.release_date))}</div>` : ''}
+        ${a.label ? `<div>℗ ${esc(a.label)}</div>` : ''}</div>` : ''}`;
   },
 
   async artist(params, id) {
@@ -705,13 +737,25 @@ const views = {
     const listId = registerList([]);
     gradientFromImage(coverUrl.artist(a.id));
     const top = a.tracks.slice(0, 10);
-    const html = `<div class="hero round"><img src="${coverUrl.artist(a.id)}" alt=""><div>
+    const groups = {};
+    a.albums.forEach(al => (groups[discGroup(al)] ||= []).push(al));
+    const order = ['Albums', 'Singles & EPs', 'Live', 'Compilations', 'More releases'];
+    const years = a.begin_year ? `${a.begin_year}${a.end_year ? '–' + a.end_year : a.artist_type === 'Person' ? '' : '–present'}` : '';
+    const facts = [a.artist_type === 'Group' ? 'Band' : a.artist_type, a.area, years].filter(Boolean).join(' · ');
+    const html = `<div class="hero hero-round"><img src="${coverUrl.artist(a.id)}" alt=""><div>
         <div class="kind">Artist</div><h1>${esc(a.name)}</h1>
-        <div class="meta">${plural(a.albums.length, 'album')} · ${plural(a.tracks.length, 'song')}</div></div></div>
+        <div class="meta">${facts ? esc(facts) + ' · ' : ''}${plural(a.albums.length, 'release')} · ${plural(a.tracks.length, 'song')}</div></div></div>
       ${listActions(listId, false)}
       ${a.tracks.length ? `<h2 class="sec">Popular</h2>${trackList(top)}` : ''}
-      ${a.albums.length ? `<h2 class="sec">Discography</h2><div class="grid">${a.albums.map(al => albumCard(al, `${al.year || ''}${al.year ? ' · ' : ''}${plural(al.track_count, 'song')}`)).join('')}</div>` : ''}
-      ${a.appears_on.length ? `<h2 class="sec">Appears on</h2><div class="grid">${a.appears_on.map(al => albumCard(al)).join('')}</div>` : ''}`;
+      ${order.filter(g => groups[g]).map(g => `<h2 class="sec">${g}</h2><div class="grid">${groups[g].map(al =>
+        albumCard(al, `${al.year || ''}${al.year ? ' · ' : ''}${g === 'Albums' ? plural(al.track_count, 'song') : releaseKind(al)}`)).join('')}</div>`).join('')}
+      ${a.appears_on.length ? `<h2 class="sec">Appears on</h2><div class="grid">${a.appears_on.map(al => albumCard(al)).join('')}</div>` : ''}
+      ${a.bio || a.genres ? `<h2 class="sec">About</h2><div class="about">
+        ${a.has_image ? `<img src="${coverUrl.artist(a.id)}" alt="">` : ''}<div>
+        ${a.genres ? `<div class="genres">${a.genres.split(', ').map(g => `<span class="chip">${esc(g)}</span>`).join('')}</div>` : ''}
+        ${a.bio ? `<p>${esc(a.bio)}</p>` : ''}
+        ${a.bio_url ? `<a class="muted" href="${esc(a.bio_url)}" target="_blank" rel="noopener">Read more on Wikipedia ↗</a>` : ''}
+        ${a.mbid ? `<a class="muted" style="margin-left:14px" href="https://musicbrainz.org/artist/${esc(a.mbid)}" target="_blank" rel="noopener">MusicBrainz ↗</a>` : ''}</div></div>` : ''}`;
     S.lists[listId] = { items: a.tracks.map(trackItem) };
     return html;
   },
@@ -809,11 +853,35 @@ const views = {
           <input class="field" name="password" type="password" placeholder="Password (6+ chars)" required minlength="6">
           <label><input type="checkbox" name="is_admin"> Admin</label><button class="btn">Add user</button></form></div>`;
       if (sc.running) pollScan();
+      html += `<div class="panel"><h3>Online music info</h3><div id="md-panel">${await metadataPanel()}</div></div>`;
     }
     return html;
   },
 };
 
+async function metadataPanel() {
+  const m = await api('/admin/metadata');
+  const al = m.albums, st = m.status;
+  const n = k => (al[k] || 0);
+  const total = Object.values(al).reduce((a, b) => a + b, 0);
+  clearTimeout(S.mdTimer);
+  if (st.running) S.mdTimer = setTimeout(async () => { const el = $('#md-panel'); if (el) { el.innerHTML = await metadataPanel(); wireMetadataPanel(); } }, 2000);
+  return `<p class="muted" style="font-size:14px;margin-top:-6px">Albums are matched with <a href="https://musicbrainz.org" target="_blank" rel="noopener"><u>MusicBrainz</u></a> for proper titles, track numbers, years, release types and sorting. Missing artwork comes from the Cover Art Archive and artist photos and bios from Wikipedia. Your music files are never changed.</p>
+    ${m.enabled ? '' : '<p class="error">Turned off (METADATA_LOOKUP=false).</p>'}
+    <div class="stats"><div class="stat"><b>${n('matched') + n('manual')}</b><span>albums matched</span></div>
+      <div class="stat"><b>${n('pending')}</b><span>waiting</span></div><div class="stat"><b>${n('not_found') + n('error')}</b><span>not found</span></div>
+      <div class="stat"><b>${n('ignored')}</b><span>using file tags</span></div><div class="stat"><b>${m.artists_with_photos}</b><span>artist photos</span></div></div>
+    <p class="muted" style="font-size:14px">${st.running ? `<b style="color:var(--text)">${esc(st.phase)}…</b> ${esc(st.current)} <br>${st.processed} done this run (MusicBrainz allows about 1 request per second, so a big library takes a while the first time).`
+      : st.finished ? `Last run: ${new Date(st.finished * 1000).toLocaleString()} · ${st.processed ? `${st.matched} matched, ${st.not_found} not found` : 'nothing new to look up'}.` : total ? 'Runs automatically after each library scan.' : ''}
+      ${st.last_error ? `<br><span class="error">${esc(st.last_error)}</span>` : ''}
+      <br>Song recognition for untagged files (AcoustID): ${m.acoustid ? 'on' : m.acoustid_key_set ? 'key set, but <code>fpcalc</code> is missing' : 'off — set ACOUSTID_API_KEY to enable'}.</p>
+    <div class="form-row"><button class="btn primary" id="md-run" ${m.enabled ? '' : 'disabled'}>Look up new music now</button>
+      <button class="btn" id="md-retry" ${m.enabled ? '' : 'disabled'}>Retry everything not found</button></div>`;
+}
+function wireMetadataPanel() {
+  const go = retry => async () => { await api('/admin/metadata/run', { method: 'POST', body: { retry_failed: retry } }); toast('Lookup started'); setTimeout(async () => { $('#md-panel').innerHTML = await metadataPanel(); wireMetadataPanel(); }, 800); };
+  if ($('#md-run')) { $('#md-run').onclick = go(false); $('#md-retry').onclick = go(true); }
+}
 function scanText(sc) {
   if (sc.running) return `Scanning… ${sc.scanned} files read (${sc.added} new, ${sc.updated} updated)<br><small>${esc(sc.current)}</small>`;
   if (sc.error) return `<span class="error">Last scan failed: ${esc(sc.error)}</span>`;
@@ -855,7 +923,10 @@ function afterRender(name) {
     };
   }
   if (name === 'library') {
-    $$('[data-sort-tab]').forEach(sel => sel.onchange = () => { location.hash = `#/library/${sel.dataset.sortTab}?sort=${sel.value}`; });
+    $$('[data-sort-tab]').forEach(sel => sel.onchange = () => {
+      const type = new URLSearchParams(location.hash.split('?')[1] || '').get('type');
+      location.hash = `#/library/${sel.dataset.sortTab}?sort=${sel.value}${type ? '&type=' + type : ''}`;
+    });
     const more = $('#load-more');
     if (more) more.onclick = async () => {
       const offset = +more.dataset.offset;
@@ -867,6 +938,61 @@ function afterRender(name) {
     };
   }
   if (name === 'settings') wireSettings();
+  if (name === 'album') wireAlbumAdmin();
+}
+
+function wireAlbumAdmin() {
+  const btn = $('#album-more');
+  if (!btn) return;
+  const id = location.hash.split('/')[2].split('?')[0];
+  btn.onclick = async () => {
+    const a = await api('/albums/' + id);
+    const r = btn.getBoundingClientRect();
+    const entries = [{ label: 'Fix album info…', fn: () => fixMatchModal(a) },
+      { label: 'Look up online again', fn: async () => { await api(`/albums/${id}/relookup`, { method: 'POST' }); toast('Looking it up…'); setTimeout(route, 4000); } }];
+    if (a.mb_release_id) entries.push({ label: 'View on MusicBrainz', fn: () => window.open(`https://musicbrainz.org/release/${a.mb_release_id}`, '_blank', 'noopener') });
+    if (a.mb_status !== 'ignored') entries.push('-', { label: 'Use my file tags (turn off lookup)', fn: async () => {
+      if (!await confirmModal('Use file tags only?', 'This album goes back to the information in your files and won’t be looked up automatically again.', 'Use file tags')) return;
+      await api(`/albums/${id}/reset`, { method: 'POST' }); toast('Restoring file tags…'); setTimeout(route, 2500);
+    } });
+    showMenu(r.left, r.bottom + 4, entries);
+  };
+}
+
+function fixMatchModal(a) {
+  openModal(`<h3>Fix album info</h3>
+    <p class="muted" style="margin-top:-8px;font-size:14px">Search MusicBrainz and pick the right release, or paste a MusicBrainz release link.</p>
+    <form id="fm" class="form-row"><input class="field" name="q" value="${esc(a.title)}" placeholder="Album title or MusicBrainz link">
+      <input class="field" name="artist" value="${esc(a.artist === 'Unknown Artist' ? '' : a.artist)}" placeholder="Artist (optional)" style="max-width:170px">
+      <button class="btn primary">Search</button></form>
+    <div id="fm-results" class="modal-list"></div>
+    <div class="modal-actions"><button class="btn" data-close>Close</button></div>`);
+  $('#modal').style.width = 'min(640px, 100%)';
+  const run = async () => {
+    const f = $('#fm'), out = $('#fm-results');
+    out.innerHTML = '<p class="muted">Searching MusicBrainz…</p>';
+    try {
+      const res = await api(`/albums/${a.id}/candidates?q=${encodeURIComponent(f.q.value)}&artist=${encodeURIComponent(f.artist.value)}`);
+      out.innerHTML = res.length ? res.map(r => `<button data-rel="${esc(r.id)}">
+          <img src="https://coverartarchive.org/release/${esc(r.id)}/front-250" alt="" onerror="this.src='/static/fallback.svg'">
+          <span style="min-width:0"><b>${esc(r.title)}</b> <span class="muted">· ${esc(r.artist)}</span><br>
+          <small class="muted">${[r.date, r.country, r.type, r.format, r.track_count ? plural(r.track_count, 'track') : '', r.status].filter(Boolean).map(esc).join(' · ')}</small></span></button>`).join('')
+        : '<p class="muted">No releases found. Try a shorter title.</p>';
+    } catch (e) { out.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+  };
+  $('#fm').onsubmit = e => { e.preventDefault(); run(); };
+  $('#modal').onclick = async e => {
+    if (e.target.closest('[data-close]')) return closeModal();
+    const b = e.target.closest('[data-rel]');
+    if (!b) return;
+    $('#fm-results').innerHTML = '<p class="muted">Applying…</p>';
+    try {
+      const r = await api(`/albums/${a.id}/match`, { method: 'POST', body: { release_id: b.dataset.rel } });
+      closeModal(); toast('Album info updated');
+      if (String(r.id) !== String(a.id)) location.hash = '#/album/' + r.id; else route();
+    } catch (err) { $('#fm-results').innerHTML = `<p class="error">${esc(err.message)}</p>`; }
+  };
+  run();
 }
 
 function wirePodcasts() {
@@ -912,6 +1038,7 @@ function wireSettings() {
     catch (err) { toast(err.message, true); }
   };
   if (!S.me.is_admin) return;
+  wireMetadataPanel();
   const scan = async full => { const r = await api('/admin/scan', { method: 'POST', body: { full } }); toast(r.ok ? 'Scan started' : r.detail); pollScan(); };
   $('#scan-btn').onclick = () => scan(false);
   $('#scan-full').onclick = () => scan(true);

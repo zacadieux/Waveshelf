@@ -32,4 +32,14 @@ ALLOW_SIGNUP = _bool(os.environ.get("ALLOW_SIGNUP"), False)
 COOKIE_SECURE = _bool(os.environ.get("COOKIE_SECURE"), False)
 SESSION_DAYS = int(os.environ.get("SESSION_DAYS", "90"))
 
+# Online music info (MusicBrainz, Cover Art Archive, Wikipedia).
+METADATA_LOOKUP = _bool(os.environ.get("METADATA_LOOKUP"), True)
+# Album art from the internet: "missing" (only when a folder has none), "always" (prefer official art), "never".
+FETCH_COVERS = (os.environ.get("FETCH_COVERS") or "missing").strip().lower()
+# Artist photos + short bios from Wikidata/Wikipedia.
+ARTIST_INFO = _bool(os.environ.get("ARTIST_INFO"), True)
+WIKI_LANG = (os.environ.get("WIKI_LANG") or "en").strip()
+# Optional: identify untagged files by their sound (free key from https://acoustid.org/new-application).
+ACOUSTID_API_KEY = (os.environ.get("ACOUSTID_API_KEY") or "").strip()
+
 APP_NAME = os.environ.get("APP_NAME", "Waveshelf")
