@@ -12,9 +12,10 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import auth, config, db, metadata, podcasts, scanner
+from . import auth, config, db, images, metadata, podcasts, scanner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -38,6 +39,8 @@ async def background_loop():
                 threading.Thread(target=scanner.scan, daemon=True).start()
             if config.PODCAST_REFRESH_HOURS and now - last_pod > config.PODCAST_REFRESH_HOURS * 3600:
                 threading.Thread(target=podcasts.refresh_all, daemon=True).start()
+            if int(now) % 86400 < 60:
+                auth.prune_sessions()
         except Exception:
             log.exception("Background loop error")
 
@@ -235,6 +238,7 @@ def logout(request: Request):
     if token:
         with db.session() as conn:
             conn.execute("DELETE FROM sessions WHERE token=?", (token,))
+        auth.forget(token)
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(auth.COOKIE)
     return resp
@@ -251,7 +255,7 @@ class PasswordChange(BaseModel):
 
 
 @app.put("/api/me/password")
-def change_password(body: PasswordChange, user=Depends(current_user)):
+def change_password(body: PasswordChange, request: Request, user=Depends(current_user)):
     if len(body.new) < 6:
         raise HTTPException(400, "New password needs 6+ characters")
     with db.session() as conn:
@@ -259,6 +263,9 @@ def change_password(body: PasswordChange, user=Depends(current_user)):
         if not auth.verify_password(body.current, row["pw_hash"]):
             raise HTTPException(400, "Current password is wrong")
         conn.execute("UPDATE users SET pw_hash=? WHERE id=?", (auth.hash_password(body.new), user["id"]))
+        # Sign out every other device that was using the old password.
+        conn.execute("DELETE FROM sessions WHERE user_id=? AND token<>?", (user["id"], auth.token_from_request(request) or ""))
+    auth.forget()
     return {"ok": True}
 
 
@@ -267,14 +274,18 @@ def change_password(body: PasswordChange, user=Depends(current_user)):
 def home(user=Depends(current_user)):
     uid = user["id"]
     with db.session() as conn:
-        recent_albums = rows(conn.execute(ALBUM_SQL + " GROUP BY al.id ORDER BY al.added_at DESC, al.id DESC LIMIT 12"))
-        random_albums = rows(conn.execute(ALBUM_SQL + " GROUP BY al.id ORDER BY RANDOM() LIMIT 12"))
+        recent_albums = rows(conn.execute(
+            ALBUM_SQL + " WHERE al.id IN (SELECT id FROM albums ORDER BY added_at DESC, id DESC LIMIT 12)"
+            " GROUP BY al.id ORDER BY al.added_at DESC, al.id DESC"))
+        random_albums = rows(conn.execute(
+            ALBUM_SQL + " WHERE al.id IN (SELECT id FROM albums ORDER BY RANDOM() LIMIT 12) GROUP BY al.id"))
         recent_plays = rows(conn.execute(
-            TRACK_SQL + " JOIN (SELECT track_id, MAX(played_at) last FROM plays WHERE user_id=? GROUP BY track_id) p "
+            TRACK_SQL + " JOIN (SELECT track_id, MAX(played_at) last FROM (SELECT track_id, played_at FROM plays "
+            "WHERE user_id=? ORDER BY played_at DESC LIMIT 300) GROUP BY track_id) p "
             "ON p.track_id = t.id ORDER BY p.last DESC LIMIT 12", (uid, uid)))
         top = rows(conn.execute(
-            TRACK_SQL + " JOIN (SELECT track_id, COUNT(*) n FROM plays WHERE user_id=? AND played_at>? GROUP BY track_id) p "
-            "ON p.track_id = t.id ORDER BY p.n DESC LIMIT 20", (uid, uid, int(time.time()) - 30 * 86400)))
+            TRACK_SQL + " JOIN (SELECT track_id, COUNT(*) n FROM plays WHERE user_id=? AND played_at>? GROUP BY track_id "
+            "ORDER BY n DESC LIMIT 20) p ON p.track_id = t.id ORDER BY p.n DESC", (uid, uid, int(time.time()) - 30 * 86400)))
         episodes = rows(conn.execute(
             EPISODE_SQL + " WHERE e.podcast_id IN (SELECT podcast_id FROM subscriptions WHERE user_id=?) "
             "ORDER BY e.pub_date DESC LIMIT 8", (uid, uid)))
@@ -307,8 +318,8 @@ def artist(artist_id: int, user=Depends(current_user)):
                                     "(SELECT album_id FROM tracks WHERE artist_id=?) GROUP BY al.id ORDER BY al.year DESC",
                                     (artist_id, artist_id)))
         tracks = rows(conn.execute(
-            TRACK_SQL + " LEFT JOIN (SELECT track_id, COUNT(*) n FROM plays GROUP BY track_id) pc ON pc.track_id=t.id "
-            "WHERE t.artist_id=? OR al.artist_id=? ORDER BY COALESCE(pc.n,0) DESC, al.year DESC, t.disc_no, t.track_no",
+            TRACK_SQL + " WHERE t.artist_id=? OR al.artist_id=? "
+            "ORDER BY (SELECT COUNT(*) FROM plays p WHERE p.track_id=t.id) DESC, al.year DESC, t.disc_no, t.track_no",
             (user["id"], artist_id, artist_id)))
     return {**dict(a), "albums": albums, "appears_on": appears, "tracks": tracks}
 
@@ -435,29 +446,37 @@ def played(track_id: int, user=Depends(current_user)):
     return {"ok": True}
 
 
+def _cover_file(path: str, size: int | None) -> FileResponse:
+    if size != 0:  # s=0 asks for the original file
+        thumb = images.thumbnail(path, images.pick_size(size))
+        if thumb:
+            return FileResponse(thumb, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
+    return FileResponse(path, headers={"Cache-Control": "private, max-age=600"})
+
+
 @app.get("/api/covers/album/{album_id}")
-def album_cover(album_id: int, user=Depends(current_user)):
+def album_cover(album_id: int, s: int | None = None, user=Depends(current_user)):
     with db.session() as conn:
         a = conn.execute("SELECT al.title, al.cover_path, ar.name FROM albums al JOIN artists ar ON ar.id=al.artist_id "
                          "WHERE al.id=?", (album_id,)).fetchone()
     if a and a["cover_path"] and os.path.exists(a["cover_path"]):
-        return FileResponse(a["cover_path"], headers={"Cache-Control": "private, max-age=600"})
+        return _cover_file(a["cover_path"], s)
     return placeholder_svg(a["title"] if a else "?", f"album{album_id}")
 
 
 @app.get("/api/covers/artist/{artist_id}")
-def artist_cover(artist_id: int, user=Depends(current_user)):
+def artist_cover(artist_id: int, s: int | None = None, user=Depends(current_user)):
     with db.session() as conn:
         a = conn.execute("SELECT name, image_path FROM artists WHERE id=?", (artist_id,)).fetchone()
         if a and a["image_path"] and os.path.exists(a["image_path"]):
-            return FileResponse(a["image_path"], headers={"Cache-Control": "private, max-age=600"})
+            return _cover_file(a["image_path"], s)
         al = conn.execute("SELECT cover_path FROM albums WHERE artist_id=? AND cover_path IS NOT NULL "
                           "ORDER BY year DESC LIMIT 1", (artist_id,)).fetchone()
         if not al:
             al = conn.execute("SELECT al.cover_path FROM tracks t JOIN albums al ON al.id=t.album_id "
                               "WHERE t.artist_id=? AND al.cover_path IS NOT NULL LIMIT 1", (artist_id,)).fetchone()
     if al and os.path.exists(al["cover_path"]):
-        return FileResponse(al["cover_path"], headers={"Cache-Control": "private, max-age=600"})
+        return _cover_file(al["cover_path"], s)
     return placeholder_svg(a["name"] if a else "?", f"artist{artist_id}")
 
 
@@ -471,14 +490,14 @@ def podcast_cover(podcast_id: int, user=Depends(current_user)):
 
 
 @app.get("/api/covers/playlist/{playlist_id}")
-def playlist_cover(playlist_id: int, user=Depends(current_user)):
+def playlist_cover(playlist_id: int, s: int | None = None, user=Depends(current_user)):
     with db.session() as conn:
         p = conn.execute("SELECT name FROM playlists WHERE id=? AND user_id=?", (playlist_id, user["id"])).fetchone()
         first = conn.execute("SELECT al.cover_path FROM playlist_tracks pt JOIN tracks t ON t.id=pt.track_id "
                              "JOIN albums al ON al.id=t.album_id WHERE pt.playlist_id=? AND al.cover_path IS NOT NULL "
                              "ORDER BY pt.position LIMIT 1", (playlist_id,)).fetchone()
     if first and os.path.exists(first["cover_path"]):
-        return FileResponse(first["cover_path"], headers={"Cache-Control": "private, max-age=300"})
+        return _cover_file(first["cover_path"], s)
     return placeholder_svg(p["name"] if p else "Playlist", f"pl{playlist_id}")
 
 
@@ -801,6 +820,7 @@ def admin_delete_user(uid: int, user=Depends(admin_user)):
         raise HTTPException(400, "You can't delete yourself")
     with db.session() as conn:
         conn.execute("DELETE FROM users WHERE id=?", (uid,))
+    auth.forget()
     return {"ok": True}
 
 
@@ -865,6 +885,19 @@ def album_relookup(album_id: int, user=Depends(admin_user)):
 
 
 # ---------------------------------------------------------------- frontend
+def _asset_version() -> str:
+    h = hashlib.sha1()
+    for name in ("app.js", "app.css"):
+        with open(os.path.join(STATIC, name), "rb") as fh:
+            h.update(fh.read())
+    return h.hexdigest()[:10]
+
+
+ASSET_VERSION = _asset_version()
+with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as _fh:
+    INDEX_HTML = (_fh.read().replace("/static/app.css", f"/static/app.css?v={ASSET_VERSION}")
+                  .replace("/static/app.js", f"/static/app.js?v={ASSET_VERSION}"))
+
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
@@ -877,4 +910,31 @@ def manifest():
 def spa(path: str):
     if path.startswith("api/"):
         raise HTTPException(404, "Not found")
-    return FileResponse(os.path.join(STATIC, "index.html"), headers={"Cache-Control": "no-cache"})
+    return Response(INDEX_HTML, media_type="text/html", headers={"Cache-Control": "no-cache"})
+
+
+class Delivery:
+    """Compress pages and JSON (not audio or images: they're already compressed and use byte ranges),
+    and let browsers keep versioned app files (app.js?v=…) for a year."""
+
+    def __init__(self, app):
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=1024, compresslevel=5)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        path = scope.get("path", "")
+        media = path.endswith("/stream") or path.startswith("/api/covers/") or path.startswith("/static/fonts/")
+        target = self.app if media else self.gzip
+        if path.startswith("/static/") and (b"v=" in scope.get("query_string", b"") or path.startswith("/static/fonts/")):
+            async def send_cached(message):
+                if message["type"] == "http.response.start":
+                    headers = [(k, v) for k, v in message.get("headers", []) if k.lower() != b"cache-control"]
+                    message = {**message, "headers": headers + [(b"cache-control", b"public, max-age=31536000, immutable")]}
+                await send(message)
+            return await target(scope, receive, send_cached)
+        return await target(scope, receive, send)
+
+
+app.add_middleware(Delivery)

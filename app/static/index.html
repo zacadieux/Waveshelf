@@ -31,6 +31,7 @@
     <a id="user-chip" href="#/settings" data-nav="settings" title="Settings"></a>
   </header>
 
+  <div id="loadbar" aria-hidden="true"></div>
   <main id="main"><div id="view"></div></main>
 
   <aside id="queue-panel" class="hidden" aria-label="Queue">
@@ -63,6 +64,36 @@
       <input id="volume" type="range" min="0" max="100" value="80" aria-label="Volume">
     </div>
   </footer>
+
+  <section id="np-sheet" class="hidden" aria-label="Now playing" aria-modal="true" role="dialog">
+    <div class="sh-head">
+      <button class="icon-btn" id="sh-close" title="Close"><svg viewBox="0 0 24 24"><path d="M5.6 8.3 12 14.7l6.4-6.4 1.4 1.4-7.8 7.8-7.8-7.8z"/></svg></button>
+      <span id="sh-context" class="muted"></span>
+      <button class="icon-btn" data-proxy="btn-queue" title="Up next"><svg viewBox="0 0 24 24"><path d="M3 5h14v2H3zm0 4h14v2H3zm0 4h9v2H3zm12 0 6 4-6 4z"/></svg></button>
+    </div>
+    <div class="sh-deck">
+      <div class="sh-platter"><div class="sh-record"><img id="sh-cover" alt=""></div><div class="sh-arm" aria-hidden="true"></div></div>
+    </div>
+    <div class="sh-info">
+      <div class="sh-titles">
+        <a id="sh-title" class="ellipsis"></a>
+        <a id="sh-sub" class="ellipsis muted"></a>
+      </div>
+      <button id="sh-like" class="icon-btn heart" title="Like">♡</button>
+    </div>
+    <div class="sh-progress">
+      <input id="sh-seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
+      <div class="sh-times"><span id="sh-cur">0:00</span><span id="sh-dur">0:00</span></div>
+    </div>
+    <div class="sh-controls">
+      <button class="icon-btn" data-proxy="btn-shuffle" title="Shuffle"><svg viewBox="0 0 24 24"><path d="M16 3h5v5l-1.8-1.8-4.4 4.4-1.4-1.4 4.4-4.4zM3 5.6 4.4 4.2l15.4 15.4L21 18v5h-5l1.8-1.8L3 6.4zm0 12 5.3-5.3 1.4 1.4L4.4 19z"/></svg></button>
+      <button class="icon-btn big" data-proxy="btn-prev" title="Previous"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zm3 7 10-7v14z"/></svg></button>
+      <button class="play-btn big" data-proxy="btn-play" title="Play or pause"><svg class="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg><svg class="i-pause" viewBox="0 0 24 24"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg></button>
+      <button class="icon-btn big" data-proxy="btn-next" title="Next"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM5 5l10 7-10 7z"/></svg></button>
+      <button class="icon-btn" data-proxy="btn-repeat" title="Repeat"><svg viewBox="0 0 24 24"><path d="M7 7h10V4l4 4-4 4V9H7v4H5V9a2 2 0 0 1 2-2zm10 10H7v3l-4-4 4-4v3h10v-4h2v4a2 2 0 0 1-2 2z"/></svg><span class="repeat-one">1</span></button>
+    </div>
+    <button id="sh-rate" class="btn small hidden" data-proxy="btn-rate">1×</button>
+  </section>
 
   <nav id="tabbar" aria-label="Main">
     <a href="#/home" data-nav="home"><svg viewBox="0 0 24 24"><path d="M12 3 3 10v11h6v-7h6v7h6V10z"/></svg>Home</a>

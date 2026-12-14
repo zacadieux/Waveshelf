@@ -117,7 +117,7 @@ class NativeAudio {
 }
 function nativeMeta(it) {
   if (!it) return {};
-  return { title: it.title, artist: it.sub || '', album: it.album || '', artwork: new URL(it.cover, location.href).href };
+  return { title: it.title, artist: it.sub || '', album: it.album || '', artwork: new URL(sized(it.cover, 640), location.href).href };
 }
 // What plays after the current song, so Android can start it gaplessly even if the page is asleep.
 function nextForHint() {
@@ -308,6 +308,7 @@ if (NATIVE) {
 }
 
 const seekEl = $('#seek'), volEl = $('#volume');
+const sheet = $('#np-sheet'), shSeek = $('#sh-seek');
 let seeking = false;
 function setRangeFill(el) { el.style.setProperty('--p', `${(el.value - el.min) / (el.max - el.min) * 100}%`); }
 function updateProgress() {
@@ -315,6 +316,10 @@ function updateProgress() {
   $('#t-cur').textContent = fmt(t);
   $('#t-dur').textContent = fmt(d);
   if (!seeking) { seekEl.value = d ? Math.round(t / d * 1000) : 0; setRangeFill(seekEl); }
+  if (!sheet.classList.contains('hidden')) {
+    $('#sh-cur').textContent = fmt(t); $('#sh-dur').textContent = fmt(d);
+    if (!shSeeking) { shSeek.value = seekEl.value; setRangeFill(shSeek); }
+  }
   if ('mediaSession' in navigator && d && isFinite(d)) {
     try { navigator.mediaSession.setPositionState({ duration: d, position: Math.min(t, d), playbackRate: audio.playbackRate }); } catch { }
   }
@@ -342,13 +347,66 @@ $('#btn-rate').onclick = () => {
   $('#btn-rate').textContent = S.settings.rate + '×';
 };
 $('#np-like').onclick = () => { const it = cur(); if (it?.type === 'track') toggleLike(it.id); };
-$('#np-title').onclick = () => { const it = cur(); if (it) location.hash = it.type === 'track' ? `#/album/${it.album_id}` : `#/podcast/${it.podcast_id}`; };
-$('#np-sub').onclick = () => { const it = cur(); if (it) location.hash = it.type === 'track' ? `#/artist/${it.artist_id}` : `#/podcast/${it.podcast_id}`; };
+const isPhone = () => matchMedia('(max-width: 860px)').matches;
+const goAlbum = () => { const it = cur(); if (it) location.hash = it.type === 'track' ? `#/album/${it.album_id}` : `#/podcast/${it.podcast_id}`; };
+const goArtist = () => { const it = cur(); if (it) location.hash = it.type === 'track' ? `#/artist/${it.artist_id}` : `#/podcast/${it.podcast_id}`; };
+$('#np-title').onclick = () => (isPhone() ? openSheet() : goAlbum());
+$('#np-sub').onclick = () => (isPhone() ? openSheet() : goArtist());
+$('.disc').onclick = () => openSheet();
+
+// ------------------------------------------------------------------ now playing (turntable view)
+function openSheet() {
+  if (!cur() || !sheet.classList.contains('hidden')) return;
+  sheet.classList.remove('hidden');
+  history.pushState({ sheet: 1 }, '');
+  renderSheet();
+}
+function closeSheet(fromHistory = false) {
+  if (sheet.classList.contains('hidden')) return;
+  sheet.classList.add('hidden');
+  if (!fromHistory && history.state?.sheet) history.back();
+}
+window.addEventListener('popstate', () => closeSheet(true));
+function syncSheet() {
+  for (const b of $$('[data-proxy]', sheet)) {
+    const src = document.getElementById(b.dataset.proxy);
+    if (!src) continue;
+    b.classList.toggle('on', src.classList.contains('on'));
+    b.classList.toggle('one', src.classList.contains('one'));
+    if (b.id === 'sh-rate') { b.textContent = src.textContent; b.classList.toggle('hidden', src.classList.contains('hidden')); }
+  }
+}
+function renderSheet() {
+  if (sheet.classList.contains('hidden')) return;
+  const it = cur();
+  if (!it) return closeSheet();
+  $('#sh-cover').src = sized(it.cover, 640);
+  $('#sh-title').textContent = it.title;
+  $('#sh-sub').textContent = it.sub || '';
+  $('#sh-context').textContent = it.type === 'episode' ? 'Podcast episode' : (it.album ? `From ${it.album}` : '');
+  $('#sh-like').classList.toggle('hidden', it.type !== 'track');
+  $('#sh-like').classList.toggle('on', !!it.liked);
+  $('#sh-like').textContent = it.liked ? '♥' : '♡';
+  averageColor(sized(it.cover, 128)).then(c => { if (c) sheet.style.setProperty('--sh-glow', `rgba(${c.join(',')},.28)`); });
+  syncSheet();
+  updateProgress();
+}
+sheet.addEventListener('click', e => {
+  const b = e.target.closest('[data-proxy]');
+  if (b) { document.getElementById(b.dataset.proxy)?.click(); syncSheet(); }
+});
+$('#sh-close').onclick = () => closeSheet();
+$('#sh-title').onclick = () => { closeSheet(); goAlbum(); };
+$('#sh-sub').onclick = () => { closeSheet(); goArtist(); };
+$('#sh-like').onclick = () => { const it = cur(); if (it?.type === 'track') toggleLike(it.id); };
+let shSeeking = false;
+shSeek.addEventListener('input', () => { shSeeking = true; setRangeFill(shSeek); $('#sh-cur').textContent = fmt(shSeek.value / 1000 * curDuration()); });
+shSeek.addEventListener('change', () => { shSeeking = false; seek(shSeek.value / 1000 * curDuration()); });
 
 function renderNowPlaying() {
   const it = cur();
   if (!it) return;
-  $('#np-cover').src = it.cover;
+  $('#np-cover').src = sized(it.cover, 128);
   $('#np-title').textContent = it.title;
   $('#np-sub').textContent = it.sub || '';
   $('#np-like').classList.toggle('hidden', it.type !== 'track');
@@ -360,11 +418,12 @@ function renderNowPlaying() {
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: it.title, artist: it.sub || '', album: it.album || '',
-      artwork: [{ src: new URL(it.cover, location.href).href, sizes: '512x512' }],
+      artwork: [{ src: new URL(sized(it.cover, 640), location.href).href, sizes: '640x640', type: 'image/jpeg' }],
     });
   }
   markPlaying();
   updateProgress();
+  renderSheet();
   if (!$('#queue-panel').classList.contains('hidden')) renderQueue();
 }
 function markPlaying() {
@@ -410,7 +469,7 @@ function renderQueue() {
   if ($('#queue-panel').classList.contains('hidden')) return;
   if (P.idx < 0 || !P.queue.length) { el.innerHTML = '<p class="muted">Your queue is empty. Play something!</p>'; return; }
   const row = (it, i) => `<div class="q-item ${i === P.idx ? 'current' : ''}" data-qi="${i}">
-      <img src="${esc(it.cover)}" alt="" loading="lazy"><div><span class="ellipsis">${esc(it.title)}</span><span class="ellipsis sub">${esc(it.sub)}</span></div>
+      <img src="${esc(sized(it.cover, 128))}" alt="" loading="lazy"><div><span class="ellipsis">${esc(it.title)}</span><span class="ellipsis sub">${esc(it.sub)}</span></div>
       ${i !== P.idx ? `<button class="icon-btn" data-qremove="${i}" title="Remove">✕</button>` : ''}</div>`;
   const upcoming = P.queue.slice(P.idx + 1, P.idx + 201);
   el.innerHTML = `<div class="q-label">Now playing</div>${row(cur(), P.idx)}
@@ -427,6 +486,7 @@ $('#queue-list').addEventListener('click', e => {
 
 document.addEventListener('keydown', e => {
   if (e.target.matches('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === 'Escape' && !sheet.classList.contains('hidden')) { closeSheet(); return; }
   if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
   else if (e.code === 'ArrowRight' && e.shiftKey) next();
   else if (e.code === 'ArrowLeft' && e.shiftKey) prev();
@@ -465,7 +525,7 @@ async function loadPlaylists() {
   S.playlists = await api('/playlists');
   const side = $('#side-playlists');
   if (side) side.innerHTML = S.playlists.map(p => `<a class="side-item" href="#/playlist/${p.id}" data-pl="${p.id}">
-    <img src="/api/covers/playlist/${p.id}?v=${p.updated}-${p.track_count}" alt="" loading="lazy"><span>${esc(p.name)}</span></a>`).join('');
+    <img src="/api/covers/playlist/${p.id}?v=${p.updated}-${p.track_count}&s=128" alt="" loading="lazy"><span>${esc(p.name)}</span></a>`).join('');
   highlightNav();
 }
 async function createPlaylist(trackIds = []) {
@@ -480,7 +540,7 @@ async function createPlaylist(trackIds = []) {
 async function addToPlaylistModal(trackIds) {
   openModal(`<h3>Add to playlist</h3><div class="modal-list">
     <button data-pick="new"><span class="liked-art" style="background:var(--card-hi)">+</span><b>New playlist</b></button>
-    ${S.playlists.map(p => `<button data-pick="${p.id}"><img src="/api/covers/playlist/${p.id}" alt=""><span>${esc(p.name)}<br><small class="muted">${plural(p.track_count, 'song')}</small></span></button>`).join('')}
+    ${S.playlists.map(p => `<button data-pick="${p.id}"><img src="/api/covers/playlist/${p.id}?s=128" alt=""><span>${esc(p.name)}<br><small class="muted">${plural(p.track_count, 'song')}</small></span></button>`).join('')}
     </div><div class="modal-actions"><button class="btn" data-close>Cancel</button></div>`);
   $('#modal').onclick = async e => {
     const b = e.target.closest('[data-pick]');
@@ -554,7 +614,13 @@ async function removeFromPlaylist(list, i) {
 }
 
 // ------------------------------------------------------------------ rendering helpers
-const coverUrl = { album: id => `/api/covers/album/${id}`, artist: id => `/api/covers/artist/${id}`, podcast: id => `/api/covers/podcast/${id}` };
+// Ask the server for artwork at the size it's shown (128 / 320 / 640 px) instead of the full-size file.
+const sized = (url, n) => url && url.startsWith('/api/covers/') ? `${url}${url.includes('?') ? '&' : '?'}s=${n}` : url;
+const coverUrl = {
+  album: (id, n = 320) => `/api/covers/album/${id}?s=${n}`,
+  artist: (id, n = 320) => `/api/covers/artist/${id}?s=${n}`,
+  podcast: id => `/api/covers/podcast/${id}`,
+};
 function hero(art, title, meta, { round = false, vinyl = true } = {}) {
   const artHtml = art.startsWith('<') ? art : `<img class="sleeve-art" src="${esc(art)}" alt="">`;
   const label = art.startsWith('<') ? '' : `<img src="${esc(art)}" alt="">`;
@@ -598,7 +664,7 @@ function podcastCard(p) {
     <div class="t ellipsis">${esc(p.title || 'Podcast')}</div><div class="s ellipsis">${p.unplayed ? `<span class="badge green">${p.unplayed} new</span> ` : ''}${esc(p.author || '')}</div></div>`;
 }
 function playlistCard(p) {
-  return `<div class="card" data-href="#/playlist/${p.id}"><div class="art"><img src="/api/covers/playlist/${p.id}?v=${p.updated || ''}-${p.track_count}" alt="" loading="lazy"></div>
+  return `<div class="card" data-href="#/playlist/${p.id}"><div class="art"><img src="/api/covers/playlist/${p.id}?v=${p.updated || ''}-${p.track_count}&s=320" alt="" loading="lazy"></div>
     <div class="t ellipsis">${esc(p.name)}</div><div class="s">${p.track_count != null ? plural(p.track_count, 'song') : 'Playlist'}</div></div>`;
 }
 
@@ -615,7 +681,7 @@ function trackList(tracks, { showAlbum = true, showCover = true, numbering = 'in
     const n = numbering === 'track' ? (t.track_no || i + 1) : i + 1;
     return `${disc}<div class="tr ${t.id === playingId ? 'playing' : ''}" data-list="${listId}" data-i="${i}" data-id="${t.id}" ${playlistId ? 'draggable="true"' : ''}>
       <div class="num"><span>${n}</span><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span></div>
-      <div class="main">${showCover ? `<img src="${coverUrl.album(t.album_id)}" alt="" loading="lazy">` : ''}
+      <div class="main">${showCover ? `<img src="${coverUrl.album(t.album_id, 128)}" alt="" loading="lazy">` : ''}
         <div><div class="ttl ellipsis">${esc(t.title)}</div><div class="sub ellipsis"><a href="#/artist/${t.artist_id}">${esc(t.artist)}</a></div></div></div>
       ${showAlbum ? `<div class="alb ellipsis"><a href="#/album/${t.album_id}">${esc(t.album)}</a></div>` : ''}
       <button class="icon-btn heart ${t.liked ? 'on' : ''}" data-act="like" title="Like">${t.liked ? '♥' : '♡'}</button>
@@ -652,19 +718,25 @@ function episodeRow(e, { showPodcast = false, compact = false } = {}) {
 
 // Pages with artwork get a faint lamp-glow in the artwork's colour; everything else stays plain walnut.
 function setGradient() { $('#view').style.setProperty('--glow', 'transparent'); }
-async function gradientFromImage(url) {
-  setGradient();
+const colorCache = new Map();
+async function averageColor(url) {
+  if (colorCache.has(url)) return colorCache.get(url);
   try {
     const img = new Image(); img.src = url; await img.decode();
     const c = document.createElement('canvas'); c.width = c.height = 8;
     const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0, 8, 8);
     const d = ctx.getImageData(0, 0, 8, 8).data; let r = 0, g = 0, b = 0;
     for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
-    const n = d.length / 4;
-    $('#view').style.setProperty('--glow', `rgba(${r / n | 0},${g / n | 0},${b / n | 0},.22)`);
-  } catch { }
+    const n = d.length / 4, rgb = [r / n | 0, g / n | 0, b / n | 0];
+    colorCache.set(url, rgb);
+    return rgb;
+  } catch { return null; }
 }
-
+async function gradientFromImage(url) {
+  setGradient();
+  const rgb = await averageColor(url);
+  if (rgb) $('#view').style.setProperty('--glow', `rgba(${rgb.join(',')},.22)`);
+}
 // ------------------------------------------------------------------ global click delegation
 document.addEventListener('click', async e => {
   const act = e.target.closest('[data-act]');
@@ -745,7 +817,7 @@ const views = {
         <p>Put music in your music folder${S.me.is_admin ? ' and run a scan from <a href="#/settings"><u>Settings</u></a>' : ''}, or subscribe to some <a href="#/podcasts"><u>podcasts</u></a>.</p></div>`;
     }
     const quick = [`<a href="#/liked"><span class="liked-art">♥</span>Liked Songs</a>`,
-      ...S.playlists.slice(0, 5).map(p => `<a href="#/playlist/${p.id}"><img src="/api/covers/playlist/${p.id}?v=${p.updated}-${p.track_count}" alt="">${esc(p.name)}</a>`)];
+      ...S.playlists.slice(0, 5).map(p => `<a href="#/playlist/${p.id}"><img src="/api/covers/playlist/${p.id}?v=${p.updated}-${p.track_count}&s=128" alt="">${esc(p.name)}</a>`)];
     const topId = d.top_tracks.length ? registerList(d.top_tracks.map(trackItem)) : null;
     return `<h1 class="page greet">${greet}, ${esc(S.me.username)}</h1>
       <div class="quick">${quick.join('')}<a href="#" data-act="new-playlist" class="quick-new"><span class="liked-art">+</span>New playlist</a></div>
@@ -817,13 +889,13 @@ const views = {
   async album(params, id) {
     const a = await api('/albums/' + id);
     const listId = registerList([]);
-    gradientFromImage(coverUrl.album(a.id));
+    gradientFromImage(coverUrl.album(a.id, 128));
     const genre = a.genre || a.tracks.find(t => t.genre)?.genre;
     const admin = S.me.is_admin;
     const lookup = !admin ? '' : a.mb_status === 'not_found' ? '<span class="badge" title="No match found on MusicBrainz">Not found online</span>'
       : a.mb_status === 'ignored' ? '<span class="badge" title="Online lookup is off for this album">Using file tags</span>'
         : !a.mb_status ? '<span class="badge">Looking up…</span>' : '';
-    return `${hero(coverUrl.album(a.id), a.title,
+    return `${hero(coverUrl.album(a.id, 640), a.title,
       `<p class="meta">${releaseKind(a)} by <a href="#/artist/${a.artist_id}">${esc(a.artist)}</a>${a.year ? `, ${a.year}` : ''}</p>
        <p class="meta-sub">${plural(a.track_count, 'song')}, ${fmtLong(a.duration)}${genre ? `. ${esc(genre)}` : ''}</p>`)}
       <div class="actions">${listActions(listId).replace(/^<div class="actions">|<\/div>$/g, '')}
@@ -836,7 +908,7 @@ const views = {
   async artist(params, id) {
     const a = await api('/artists/' + id);
     const listId = registerList([]);
-    gradientFromImage(coverUrl.artist(a.id));
+    gradientFromImage(coverUrl.artist(a.id, 128));
     const top = a.tracks.slice(0, 10);
     const groups = {};
     a.albums.forEach(al => (groups[discGroup(al)] ||= []).push(al));
@@ -844,7 +916,7 @@ const views = {
     const years = a.begin_year ? `${a.begin_year}${a.end_year ? '–' + a.end_year : a.artist_type === 'Person' ? '' : '–present'}` : '';
     const kindWord = a.artist_type === 'Group' ? 'Band' : a.artist_type === 'Person' ? 'Solo artist' : a.artist_type || 'Artist';
     const facts = `${kindWord}${a.area ? ` from ${esc(a.area)}` : ''}${years ? `, ${years}` : ''}`;
-    const html = `${hero(coverUrl.artist(a.id), a.name,
+    const html = `${hero(coverUrl.artist(a.id, 640), a.name,
       `<p class="meta">${facts}</p><p class="meta-sub">${plural(a.albums.length, 'release')} and ${plural(a.tracks.length, 'song')} on your shelf</p>`,
       { round: true, vinyl: false })}
       ${listActions(listId, false)}
@@ -865,9 +937,9 @@ const views = {
   async playlist(params, id) {
     const p = await api('/playlists/' + id);
     const listId = registerList([]);
-    gradientFromImage(`/api/covers/playlist/${p.id}`);
+    gradientFromImage(`/api/covers/playlist/${p.id}?s=128`);
     const total = p.tracks.reduce((n, t) => n + (t.duration || 0), 0);
-    return `${hero(`/api/covers/playlist/${p.id}?v=${Date.now()}`, p.name,
+    return `${hero(`/api/covers/playlist/${p.id}?v=${Date.now()}&s=640`, p.name,
       `<p class="meta">Playlist by ${esc(S.me.username)}</p><p class="meta-sub">${plural(p.tracks.length, 'song')}${total ? `, ${fmtLong(total)}` : ''}</p>`)}
       <div class="actions">
         ${p.tracks.length ? `<button class="fab big" data-act="play-list" data-list="${listId}" title="Play">${ICON.play}</button>
@@ -1200,6 +1272,9 @@ async function route() {
   const name = parts[0] || 'home';
   const view = views[name] || views.home;
   const seq = ++routeSeq;
+  const bar = $('#loadbar');
+  bar.className = ''; void bar.offsetWidth; bar.className = 'on';
+  closeSheet(true);
   highlightNav(name);
   hideMenu();
   if (!$('#modal-wrap').classList.contains('hidden')) closeModal();
@@ -1208,12 +1283,14 @@ async function route() {
     const html = await view(params, parts[1]);
     if (seq !== routeSeq) return;
     $('#view').innerHTML = html;
+    bar.className = 'done';
     afterRender(name);
     markPlaying();
     if (!(name === 'search' && params.get('q'))) $('#main').scrollTop = 0;
     document.title = cur() && !audio.paused ? document.title : 'Waveshelf';
   } catch (err) {
     if (seq !== routeSeq) return;
+    bar.className = 'done';
     if (err.message !== 'Please sign in') $('#view').innerHTML = `<div class="empty"><h3>Something went wrong</h3><p>${esc(err.message)}</p></div>`;
   }
 }

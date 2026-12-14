@@ -2,6 +2,7 @@
 import logging
 import re
 import sqlite3
+import threading
 from contextlib import contextmanager
 
 from . import config
@@ -174,8 +175,15 @@ CREATE INDEX IF NOT EXISTS idx_albums_mbrel ON albums(mb_release_id);
 CREATE INDEX IF NOT EXISTS idx_albums_mbstatus ON albums(mb_status);
 CREATE INDEX IF NOT EXISTS idx_artists_mbid ON artists(mbid);
 CREATE INDEX IF NOT EXISTS idx_pt_playlist ON playlist_tracks(playlist_id, position);
-CREATE INDEX IF NOT EXISTS idx_plays_user ON plays(user_id, played_at);
+CREATE INDEX IF NOT EXISTS idx_plays_user ON plays(user_id, played_at, track_id);
 CREATE INDEX IF NOT EXISTS idx_ep_podcast ON episodes(podcast_id, pub_date);
+CREATE INDEX IF NOT EXISTS idx_albums_added ON albums(added_at);
+CREATE INDEX IF NOT EXISTS idx_tracks_added ON tracks(added_at);
+CREATE INDEX IF NOT EXISTS idx_plays_track ON plays(track_id);
+CREATE INDEX IF NOT EXISTS idx_likes_user ON likes(user_id, created);
+CREATE INDEX IF NOT EXISTS idx_pt_track ON playlist_tracks(track_id);
+CREATE INDEX IF NOT EXISTS idx_progress_user ON episode_progress(user_id, updated);
+CREATE INDEX IF NOT EXISTS idx_sessions_created ON sessions(created);
 """
 
 ARTICLE_RE = re.compile(r"^(the|a|an)\s+(.+)$", re.I)
@@ -196,17 +204,28 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
+_local = threading.local()
+
+
 @contextmanager
 def session():
-    conn = connect()
+    """A connection for this thread, reused across requests (opening SQLite + PRAGMAs each time adds up).
+    Nested sessions share it; only the outermost one commits or rolls back."""
+    conn = getattr(_local, "conn", None)
+    if conn is None:
+        conn = _local.conn = connect()
+        _local.depth = 0
+    _local.depth += 1
     try:
         yield conn
-        conn.commit()
+        if _local.depth == 1:
+            conn.commit()
     except Exception:
-        conn.rollback()
+        if _local.depth == 1:
+            conn.rollback()
         raise
     finally:
-        conn.close()
+        _local.depth -= 1
 
 
 def _columns(conn, table):
@@ -274,7 +293,12 @@ def init() -> None:
         for col, typ in cols:
             if col not in have:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+    # Index layout changed in v2.2 (covering index for listening history).
+    if conn.execute("SELECT sql FROM sqlite_master WHERE name='idx_plays_user'").fetchone() and \
+            "track_id" not in conn.execute("SELECT sql FROM sqlite_master WHERE name='idx_plays_user'").fetchone()[0]:
+        conn.execute("DROP INDEX idx_plays_user")
     conn.executescript(INDEXES)
+    conn.execute("PRAGMA optimize")
     # v2.1: display titles are now cleaned of video-site clutter -> re-read every file once.
     conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
     if conn.execute("SELECT value FROM meta WHERE key='clean_titles'").fetchone() is None:
