@@ -1,0 +1,19 @@
+services:
+  waveshelf:
+    build: .
+    container_name: waveshelf
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      # Your music library (read-only is fine). Change the left side to your folder.
+      - /srv/media/music:/music:ro
+      # Database, cover cache and downloaded podcast episodes.
+      - ./data:/data
+    environment:
+      - MUSIC_DIRS=/music
+      - SCAN_INTERVAL_MIN=60        # re-scan for new music every hour (0 = off)
+      - PODCAST_REFRESH_HOURS=2     # check podcast feeds every 2 hours (0 = off)
+      - ALLOW_SIGNUP=false          # true = anyone can create an account from the login page
+      - COOKIE_SECURE=false         # set true once you serve it over HTTPS
+      - TZ=America/New_York

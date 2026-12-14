@@ -1,0 +1,800 @@
+"""Waveshelf — self-hosted music & podcast streaming server."""
+import asyncio
+import hashlib
+import logging
+import os
+import shutil
+import threading
+import time
+from contextlib import asynccontextmanager
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import auth, config, db, podcasts, scanner
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("waveshelf")
+STATIC = os.path.join(os.path.dirname(__file__), "static")
+FFMPEG = shutil.which("ffmpeg")
+MIME = {"mp3": "audio/mpeg", "flac": "audio/flac", "m4a": "audio/mp4", "mp4": "audio/mp4", "aac": "audio/aac",
+        "ogg": "audio/ogg", "oga": "audio/ogg", "opus": "audio/ogg", "wav": "audio/wav", "wma": "audio/x-ms-wma",
+        "aif": "audio/aiff", "aiff": "audio/aiff", "alac": "audio/mp4", "ape": "audio/x-ape", "wv": "audio/x-wavpack"}
+
+
+async def background_loop():
+    """Periodic library re-scan and podcast refresh."""
+    while True:
+        await asyncio.sleep(60)
+        try:
+            with db.session() as conn:
+                last_scan = int(db.get_meta(conn, "last_scan", 0))
+                last_pod = int(db.get_meta(conn, "last_podcast_refresh", 0))
+            now = time.time()
+            if config.SCAN_INTERVAL_MIN and now - last_scan > config.SCAN_INTERVAL_MIN * 60 and not scanner.status["running"]:
+                threading.Thread(target=scanner.scan, daemon=True).start()
+            if config.PODCAST_REFRESH_HOURS and now - last_pod > config.PODCAST_REFRESH_HOURS * 3600:
+                threading.Thread(target=podcasts.refresh_all, daemon=True).start()
+        except Exception:
+            log.exception("Background loop error")
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    db.init()
+    log.info("Music folders: %s | data: %s | ffmpeg: %s", config.MUSIC_DIRS, config.DATA_DIR, FFMPEG or "not found")
+    if config.SCAN_ON_START:
+        threading.Thread(target=scanner.scan, daemon=True).start()
+    task = asyncio.create_task(background_loop())
+    yield
+    task.cancel()
+
+
+app = FastAPI(title=config.APP_NAME, lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+
+
+# ---------------------------------------------------------------- helpers
+def current_user(request: Request) -> dict:
+    user = auth.user_from_request(request)
+    if not user:
+        raise HTTPException(401, "Not signed in")
+    return user
+
+
+def admin_user(user: dict = Depends(current_user)) -> dict:
+    if not user["is_admin"]:
+        raise HTTPException(403, "Admins only")
+    return user
+
+
+TRACK_SQL = """
+SELECT t.id, t.title, t.duration, t.track_no, t.disc_no, t.year, t.genre, t.format, t.added_at,
+       a.id AS artist_id, a.name AS artist, al.id AS album_id, al.title AS album,
+       aa.name AS album_artist, (l.track_id IS NOT NULL) AS liked
+FROM tracks t
+JOIN artists a ON a.id = t.artist_id
+JOIN albums al ON al.id = t.album_id
+JOIN artists aa ON aa.id = al.artist_id
+LEFT JOIN likes l ON l.track_id = t.id AND l.user_id = ?
+"""
+
+ALBUM_SQL = """
+SELECT al.id, al.title, al.year, al.added_at, a.id AS artist_id, a.name AS artist,
+       COUNT(t.id) AS track_count, COALESCE(SUM(t.duration), 0) AS duration
+FROM albums al JOIN artists a ON a.id = al.artist_id JOIN tracks t ON t.album_id = al.id
+"""
+
+EPISODE_SQL = """
+SELECT e.id, e.podcast_id, e.title, e.description, e.pub_date, e.duration, e.image_url,
+       e.local_path IS NOT NULL AS downloaded, e.download_status, p.title AS podcast_title,
+       COALESCE(ep.position, 0) AS position, COALESCE(ep.completed, 0) AS completed
+FROM episodes e JOIN podcasts p ON p.id = e.podcast_id
+LEFT JOIN episode_progress ep ON ep.episode_id = e.id AND ep.user_id = ?
+"""
+
+
+def rows(cur) -> list[dict]:
+    out = []
+    for r in cur.fetchall():
+        d = dict(r)
+        for k in ("liked", "downloaded", "completed"):
+            if k in d:
+                d[k] = bool(d[k])
+        out.append(d)
+    return out
+
+
+def range_file(request: Request, path: str, media_type: str) -> Response:
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        raise HTTPException(404, "File missing on disk")
+    header = request.headers.get("range")
+    start, end, status_code = 0, size - 1, 200
+    if header and header.startswith("bytes="):
+        first, _, last = header[6:].split(",")[0].strip().partition("-")
+        try:
+            if first == "":
+                start = max(size - int(last), 0)
+            else:
+                start = int(first)
+                end = min(int(last), size - 1) if last else size - 1
+        except ValueError:
+            start, end = 0, size - 1
+        if start > end or start >= size:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+        status_code = 206
+
+    def body():
+        with open(path, "rb") as fh:
+            fh.seek(start)
+            remaining = end - start + 1
+            while remaining > 0:
+                chunk = fh.read(min(1 << 16, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    headers = {"Accept-Ranges": "bytes", "Content-Length": str(end - start + 1), "Cache-Control": "private, max-age=3600"}
+    if status_code == 206:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    return StreamingResponse(body(), status_code=status_code, media_type=media_type, headers=headers)
+
+
+def placeholder_svg(label: str, seed: str) -> Response:
+    h = int(hashlib.md5(seed.encode()).hexdigest()[:6], 16)
+    hue1, hue2 = h % 360, (h // 360 + 140) % 360
+    words = [w for w in label.replace("&", " ").split() if w[:1].isalnum()]
+    initials = "".join(w[0] for w in words[:2]).upper() or "♪"
+    initials = initials.replace("<", "").replace("&", "")
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300">
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="hsl({hue1},55%,42%)"/><stop offset="1" stop-color="hsl({hue2},60%,22%)"/></linearGradient></defs>
+<rect width="300" height="300" fill="url(#g)"/>
+<text x="150" y="150" dy=".35em" text-anchor="middle" font-family="system-ui,sans-serif" font-size="110"
+ font-weight="700" fill="rgba(255,255,255,.85)">{initials}</text></svg>"""
+    return Response(svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
+
+
+# ---------------------------------------------------------------- auth
+class Credentials(BaseModel):
+    username: str
+    password: str
+
+
+def _login_response(conn, user_id: int) -> JSONResponse:
+    token = auth.create_session(conn, user_id)
+    u = conn.execute("SELECT id, username, is_admin FROM users WHERE id=?", (user_id,)).fetchone()
+    resp = JSONResponse({"user": dict(u), "token": token})
+    resp.set_cookie(auth.COOKIE, token, max_age=config.SESSION_DAYS * 86400, httponly=True,
+                    samesite="lax", secure=config.COOKIE_SECURE)
+    return resp
+
+
+def _validate(c: Credentials):
+    if len(c.username.strip()) < 2 or len(c.password) < 6:
+        raise HTTPException(400, "Username needs 2+ characters and password 6+ characters")
+
+
+@app.get("/api/status")
+def status_public():
+    with db.session() as conn:
+        users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    return {"needs_setup": users == 0, "allow_signup": config.ALLOW_SIGNUP, "app_name": config.APP_NAME}
+
+
+@app.post("/api/setup")
+def setup(c: Credentials):
+    _validate(c)
+    with db.session() as conn:
+        if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]:
+            raise HTTPException(400, "Setup already done")
+        uid = conn.execute("INSERT INTO users(username,pw_hash,is_admin,created) VALUES(?,?,1,?)",
+                           (c.username.strip(), auth.hash_password(c.password), int(time.time()))).lastrowid
+        return _login_response(conn, uid)
+
+
+@app.post("/api/signup")
+def signup(c: Credentials):
+    if not config.ALLOW_SIGNUP:
+        raise HTTPException(403, "Sign-up is turned off; ask an admin for an account")
+    _validate(c)
+    with db.session() as conn:
+        if conn.execute("SELECT 1 FROM users WHERE username=?", (c.username.strip(),)).fetchone():
+            raise HTTPException(400, "That username is taken")
+        uid = conn.execute("INSERT INTO users(username,pw_hash,is_admin,created) VALUES(?,?,0,?)",
+                           (c.username.strip(), auth.hash_password(c.password), int(time.time()))).lastrowid
+        return _login_response(conn, uid)
+
+
+@app.post("/api/login")
+def login(c: Credentials):
+    with db.session() as conn:
+        row = conn.execute("SELECT id, pw_hash FROM users WHERE username=?", (c.username.strip(),)).fetchone()
+        if not row or not auth.verify_password(c.password, row["pw_hash"]):
+            time.sleep(0.5)
+            raise HTTPException(401, "Wrong username or password")
+        return _login_response(conn, row["id"])
+
+
+@app.post("/api/logout")
+def logout(request: Request):
+    token = auth.token_from_request(request)
+    if token:
+        with db.session() as conn:
+            conn.execute("DELETE FROM sessions WHERE token=?", (token,))
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(auth.COOKIE)
+    return resp
+
+
+@app.get("/api/me")
+def me(user=Depends(current_user)):
+    return {**user, "is_admin": bool(user["is_admin"]), "transcoding": bool(FFMPEG)}
+
+
+class PasswordChange(BaseModel):
+    current: str
+    new: str
+
+
+@app.put("/api/me/password")
+def change_password(body: PasswordChange, user=Depends(current_user)):
+    if len(body.new) < 6:
+        raise HTTPException(400, "New password needs 6+ characters")
+    with db.session() as conn:
+        row = conn.execute("SELECT pw_hash FROM users WHERE id=?", (user["id"],)).fetchone()
+        if not auth.verify_password(body.current, row["pw_hash"]):
+            raise HTTPException(400, "Current password is wrong")
+        conn.execute("UPDATE users SET pw_hash=? WHERE id=?", (auth.hash_password(body.new), user["id"]))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- library
+@app.get("/api/home")
+def home(user=Depends(current_user)):
+    uid = user["id"]
+    with db.session() as conn:
+        recent_albums = rows(conn.execute(ALBUM_SQL + " GROUP BY al.id ORDER BY al.added_at DESC, al.id DESC LIMIT 12"))
+        random_albums = rows(conn.execute(ALBUM_SQL + " GROUP BY al.id ORDER BY RANDOM() LIMIT 12"))
+        recent_plays = rows(conn.execute(
+            TRACK_SQL + " JOIN (SELECT track_id, MAX(played_at) last FROM plays WHERE user_id=? GROUP BY track_id) p "
+            "ON p.track_id = t.id ORDER BY p.last DESC LIMIT 12", (uid, uid)))
+        top = rows(conn.execute(
+            TRACK_SQL + " JOIN (SELECT track_id, COUNT(*) n FROM plays WHERE user_id=? AND played_at>? GROUP BY track_id) p "
+            "ON p.track_id = t.id ORDER BY p.n DESC LIMIT 20", (uid, uid, int(time.time()) - 30 * 86400)))
+        episodes = rows(conn.execute(
+            EPISODE_SQL + " WHERE e.podcast_id IN (SELECT podcast_id FROM subscriptions WHERE user_id=?) "
+            "ORDER BY e.pub_date DESC LIMIT 8", (uid, uid)))
+        counts = conn.execute("SELECT (SELECT COUNT(*) FROM tracks), (SELECT COUNT(*) FROM albums), "
+                              "(SELECT COUNT(*) FROM artists WHERE id IN (SELECT artist_id FROM albums))").fetchone()
+    return {"recent_albums": recent_albums, "random_albums": random_albums, "recent_plays": recent_plays,
+            "top_tracks": top, "episodes": episodes,
+            "counts": {"tracks": counts[0], "albums": counts[1], "artists": counts[2]}}
+
+
+@app.get("/api/artists")
+def artists(user=Depends(current_user)):
+    with db.session() as conn:
+        return rows(conn.execute(
+            "SELECT a.id, a.name, COUNT(DISTINCT al.id) AS album_count, MIN(al.id) AS cover_album "
+            "FROM artists a JOIN albums al ON al.artist_id = a.id GROUP BY a.id "
+            "ORDER BY CASE WHEN a.name LIKE 'The %' THEN SUBSTR(a.name, 5) ELSE a.name END COLLATE NOCASE"))
+
+
+@app.get("/api/artists/{artist_id}")
+def artist(artist_id: int, user=Depends(current_user)):
+    with db.session() as conn:
+        a = conn.execute("SELECT id, name FROM artists WHERE id=?", (artist_id,)).fetchone()
+        if not a:
+            raise HTTPException(404, "Artist not found")
+        albums = rows(conn.execute(ALBUM_SQL + " WHERE al.artist_id=? GROUP BY al.id ORDER BY al.year DESC, al.title",
+                                   (artist_id,)))
+        appears = rows(conn.execute(ALBUM_SQL + " WHERE al.artist_id<>? AND al.id IN "
+                                    "(SELECT album_id FROM tracks WHERE artist_id=?) GROUP BY al.id ORDER BY al.year DESC",
+                                    (artist_id, artist_id)))
+        tracks = rows(conn.execute(
+            TRACK_SQL + " LEFT JOIN (SELECT track_id, COUNT(*) n FROM plays GROUP BY track_id) pc ON pc.track_id=t.id "
+            "WHERE t.artist_id=? OR al.artist_id=? ORDER BY COALESCE(pc.n,0) DESC, al.year DESC, t.disc_no, t.track_no",
+            (user["id"], artist_id, artist_id)))
+    return {**dict(a), "albums": albums, "appears_on": appears, "tracks": tracks}
+
+
+@app.get("/api/albums")
+def albums(sort: str = "recent", limit: int = 5000, offset: int = 0, user=Depends(current_user)):
+    order = {"recent": "al.added_at DESC, al.id DESC", "name": "al.title COLLATE NOCASE",
+             "artist": "a.name COLLATE NOCASE, al.year", "year": "al.year DESC, al.title",
+             "random": "RANDOM()"}.get(sort, "al.added_at DESC")
+    with db.session() as conn:
+        return rows(conn.execute(ALBUM_SQL + f" GROUP BY al.id ORDER BY {order} LIMIT ? OFFSET ?", (limit, offset)))
+
+
+@app.get("/api/albums/{album_id}")
+def album(album_id: int, user=Depends(current_user)):
+    with db.session() as conn:
+        a = conn.execute(ALBUM_SQL + " WHERE al.id=? GROUP BY al.id", (album_id,)).fetchone()
+        if not a:
+            raise HTTPException(404, "Album not found")
+        tracks = rows(conn.execute(TRACK_SQL + " WHERE t.album_id=? ORDER BY t.disc_no, t.track_no, t.title",
+                                   (user["id"], album_id)))
+    return {**dict(a), "tracks": tracks}
+
+
+@app.get("/api/tracks")
+def tracks(sort: str = "title", limit: int = 200, offset: int = 0, user=Depends(current_user)):
+    order = {"title": "t.title COLLATE NOCASE", "artist": "a.name COLLATE NOCASE, al.title, t.disc_no, t.track_no",
+             "album": "al.title COLLATE NOCASE, t.disc_no, t.track_no", "recent": "t.added_at DESC, t.id DESC",
+             "random": "RANDOM()"}.get(sort, "t.title")
+    with db.session() as conn:
+        total = conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
+        items = rows(conn.execute(TRACK_SQL + f" ORDER BY {order} LIMIT ? OFFSET ?", (user["id"], limit, offset)))
+    return {"total": total, "items": items}
+
+
+@app.get("/api/radio")
+def radio(seed_track: int | None = None, genre: str | None = None, limit: int = 50, user=Depends(current_user)):
+    """A shuffled mix: same genre / artist as a seed track, or the whole library."""
+    with db.session() as conn:
+        if seed_track:
+            seed = conn.execute("SELECT genre, artist_id FROM tracks WHERE id=?", (seed_track,)).fetchone()
+            if seed:
+                genre = genre or seed["genre"]
+                items = rows(conn.execute(TRACK_SQL + " WHERE t.id<>? AND (t.genre=? OR t.artist_id=?) ORDER BY RANDOM() LIMIT ?",
+                                          (user["id"], seed_track, genre, seed["artist_id"], limit)))
+                if len(items) >= 10:
+                    return items
+        if genre:
+            return rows(conn.execute(TRACK_SQL + " WHERE t.genre=? ORDER BY RANDOM() LIMIT ?", (user["id"], genre, limit)))
+        return rows(conn.execute(TRACK_SQL + " ORDER BY RANDOM() LIMIT ?", (user["id"], limit)))
+
+
+@app.get("/api/search")
+def search(q: str, user=Depends(current_user)):
+    q = q.strip()
+    if not q:
+        return {"tracks": [], "albums": [], "artists": [], "playlists": [], "podcasts": [], "episodes": []}
+    like = f"%{q}%"
+    uid = user["id"]
+    with db.session() as conn:
+        tracks_ = rows(conn.execute(TRACK_SQL + " WHERE t.title LIKE ? OR a.name LIKE ? OR al.title LIKE ? "
+                                    "ORDER BY (t.title LIKE ?) DESC, t.title LIMIT 50", (uid, like, like, like, q + "%")))
+        albums_ = rows(conn.execute(ALBUM_SQL + " WHERE al.title LIKE ? OR a.name LIKE ? GROUP BY al.id "
+                                    "ORDER BY (al.title LIKE ?) DESC LIMIT 24", (like, like, q + "%")))
+        artists_ = rows(conn.execute("SELECT a.id, a.name, MIN(al.id) AS cover_album FROM artists a "
+                                     "JOIN albums al ON al.artist_id=a.id WHERE a.name LIKE ? GROUP BY a.id LIMIT 24", (like,)))
+        playlists_ = rows(conn.execute("SELECT id, name FROM playlists WHERE user_id=? AND name LIKE ? LIMIT 12", (uid, like)))
+        pods = rows(conn.execute("SELECT p.id, p.title, p.author, p.image_url FROM podcasts p JOIN subscriptions s "
+                                 "ON s.podcast_id=p.id AND s.user_id=? WHERE p.title LIKE ? OR p.author LIKE ? LIMIT 12",
+                                 (uid, like, like)))
+        eps = rows(conn.execute(EPISODE_SQL + " WHERE e.podcast_id IN (SELECT podcast_id FROM subscriptions WHERE user_id=?) "
+                                "AND e.title LIKE ? ORDER BY e.pub_date DESC LIMIT 20", (uid, uid, like)))
+    return {"tracks": tracks_, "albums": albums_, "artists": artists_, "playlists": playlists_,
+            "podcasts": pods, "episodes": eps}
+
+
+@app.get("/api/tracks/{track_id}/stream")
+async def stream_track(track_id: int, request: Request, br: int | None = None, start: float = 0,
+                       user=Depends(current_user)):
+    with db.session() as conn:
+        t = conn.execute("SELECT path, format FROM tracks WHERE id=?", (track_id,)).fetchone()
+    if not t:
+        raise HTTPException(404, "Track not found")
+    if not br:
+        return range_file(request, t["path"], MIME.get(t["format"], "application/octet-stream"))
+    if not FFMPEG:
+        raise HTTPException(400, "Transcoding needs ffmpeg installed on the server")
+    br = max(32, min(int(br), 320))
+    args = [FFMPEG, "-v", "error", "-nostdin"]
+    if start > 0:
+        args += ["-ss", f"{float(start):.2f}"]
+    args += ["-i", t["path"], "-map", "0:a:0", "-vn", "-c:a", "libmp3lame", "-b:a", f"{br}k", "-f", "mp3", "pipe:1"]
+
+    async def body():
+        proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.DEVNULL)
+        try:
+            while True:
+                chunk = await proc.stdout.read(1 << 16)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+
+    return StreamingResponse(body(), media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/tracks/{track_id}/played")
+def played(track_id: int, user=Depends(current_user)):
+    with db.session() as conn:
+        conn.execute("INSERT INTO plays(user_id,track_id,played_at) VALUES(?,?,?)", (user["id"], track_id, int(time.time())))
+    return {"ok": True}
+
+
+@app.get("/api/covers/album/{album_id}")
+def album_cover(album_id: int, user=Depends(current_user)):
+    with db.session() as conn:
+        a = conn.execute("SELECT al.title, al.cover_path, ar.name FROM albums al JOIN artists ar ON ar.id=al.artist_id "
+                         "WHERE al.id=?", (album_id,)).fetchone()
+    if a and a["cover_path"] and os.path.exists(a["cover_path"]):
+        return FileResponse(a["cover_path"], headers={"Cache-Control": "private, max-age=86400"})
+    return placeholder_svg(a["title"] if a else "?", f"album{album_id}")
+
+
+@app.get("/api/covers/artist/{artist_id}")
+def artist_cover(artist_id: int, user=Depends(current_user)):
+    with db.session() as conn:
+        a = conn.execute("SELECT name FROM artists WHERE id=?", (artist_id,)).fetchone()
+        al = conn.execute("SELECT cover_path FROM albums WHERE artist_id=? AND cover_path IS NOT NULL "
+                          "ORDER BY year DESC LIMIT 1", (artist_id,)).fetchone()
+        if not al:
+            al = conn.execute("SELECT al.cover_path FROM tracks t JOIN albums al ON al.id=t.album_id "
+                              "WHERE t.artist_id=? AND al.cover_path IS NOT NULL LIMIT 1", (artist_id,)).fetchone()
+    if al and os.path.exists(al["cover_path"]):
+        return FileResponse(al["cover_path"], headers={"Cache-Control": "private, max-age=86400"})
+    return placeholder_svg(a["name"] if a else "?", f"artist{artist_id}")
+
+
+@app.get("/api/covers/podcast/{podcast_id}")
+def podcast_cover(podcast_id: int, user=Depends(current_user)):
+    with db.session() as conn:
+        p = conn.execute("SELECT title, image_url FROM podcasts WHERE id=?", (podcast_id,)).fetchone()
+    if p and p["image_url"]:
+        return RedirectResponse(p["image_url"], headers={"Cache-Control": "private, max-age=86400"})
+    return placeholder_svg(p["title"] if p and p["title"] else "Podcast", f"pod{podcast_id}")
+
+
+@app.get("/api/covers/playlist/{playlist_id}")
+def playlist_cover(playlist_id: int, user=Depends(current_user)):
+    with db.session() as conn:
+        p = conn.execute("SELECT name FROM playlists WHERE id=? AND user_id=?", (playlist_id, user["id"])).fetchone()
+        first = conn.execute("SELECT al.cover_path FROM playlist_tracks pt JOIN tracks t ON t.id=pt.track_id "
+                             "JOIN albums al ON al.id=t.album_id WHERE pt.playlist_id=? AND al.cover_path IS NOT NULL "
+                             "ORDER BY pt.position LIMIT 1", (playlist_id,)).fetchone()
+    if first and os.path.exists(first["cover_path"]):
+        return FileResponse(first["cover_path"], headers={"Cache-Control": "private, max-age=300"})
+    return placeholder_svg(p["name"] if p else "Playlist", f"pl{playlist_id}")
+
+
+# ---------------------------------------------------------------- likes
+@app.get("/api/likes")
+def likes(user=Depends(current_user)):
+    with db.session() as conn:
+        return rows(conn.execute(TRACK_SQL + " WHERE l.track_id IS NOT NULL ORDER BY l.created DESC", (user["id"],)))
+
+
+@app.put("/api/likes/{track_id}")
+def like(track_id: int, user=Depends(current_user)):
+    with db.session() as conn:
+        conn.execute("INSERT OR IGNORE INTO likes(user_id,track_id,created) VALUES(?,?,?)",
+                     (user["id"], track_id, int(time.time())))
+    return {"liked": True}
+
+
+@app.delete("/api/likes/{track_id}")
+def unlike(track_id: int, user=Depends(current_user)):
+    with db.session() as conn:
+        conn.execute("DELETE FROM likes WHERE user_id=? AND track_id=?", (user["id"], track_id))
+    return {"liked": False}
+
+
+# ---------------------------------------------------------------- playlists
+class PlaylistIn(BaseModel):
+    name: str
+
+
+class TrackIds(BaseModel):
+    track_ids: list[int]
+
+
+class EntryOrder(BaseModel):
+    entry_ids: list[int]
+
+
+def _own_playlist(conn, pid, uid):
+    p = conn.execute("SELECT * FROM playlists WHERE id=? AND user_id=?", (pid, uid)).fetchone()
+    if not p:
+        raise HTTPException(404, "Playlist not found")
+    return p
+
+
+@app.get("/api/playlists")
+def playlists(user=Depends(current_user)):
+    with db.session() as conn:
+        return rows(conn.execute(
+            "SELECT p.id, p.name, p.updated, COUNT(pt.id) AS track_count FROM playlists p "
+            "LEFT JOIN playlist_tracks pt ON pt.playlist_id=p.id WHERE p.user_id=? GROUP BY p.id "
+            "ORDER BY p.updated DESC", (user["id"],)))
+
+
+@app.post("/api/playlists")
+def create_playlist(body: PlaylistIn, user=Depends(current_user)):
+    name = body.name.strip() or "New playlist"
+    now = int(time.time())
+    with db.session() as conn:
+        pid = conn.execute("INSERT INTO playlists(user_id,name,created,updated) VALUES(?,?,?,?)",
+                           (user["id"], name, now, now)).lastrowid
+    return {"id": pid, "name": name}
+
+
+@app.get("/api/playlists/{pid}")
+def get_playlist(pid: int, user=Depends(current_user)):
+    with db.session() as conn:
+        p = _own_playlist(conn, pid, user["id"])
+        items = rows(conn.execute(
+            TRACK_SQL.replace("SELECT t.id,", "SELECT pt.id AS entry_id, t.id,") +
+            " JOIN playlist_tracks pt ON pt.track_id=t.id WHERE pt.playlist_id=? ORDER BY pt.position",
+            (user["id"], pid)))
+    return {"id": p["id"], "name": p["name"], "tracks": items}
+
+
+@app.patch("/api/playlists/{pid}")
+def rename_playlist(pid: int, body: PlaylistIn, user=Depends(current_user)):
+    with db.session() as conn:
+        _own_playlist(conn, pid, user["id"])
+        conn.execute("UPDATE playlists SET name=?, updated=? WHERE id=?", (body.name.strip() or "Playlist", int(time.time()), pid))
+    return {"ok": True}
+
+
+@app.delete("/api/playlists/{pid}")
+def delete_playlist(pid: int, user=Depends(current_user)):
+    with db.session() as conn:
+        _own_playlist(conn, pid, user["id"])
+        conn.execute("DELETE FROM playlists WHERE id=?", (pid,))
+    return {"ok": True}
+
+
+@app.post("/api/playlists/{pid}/tracks")
+def add_to_playlist(pid: int, body: TrackIds, user=Depends(current_user)):
+    now = int(time.time())
+    with db.session() as conn:
+        _own_playlist(conn, pid, user["id"])
+        pos = conn.execute("SELECT COALESCE(MAX(position), -1) FROM playlist_tracks WHERE playlist_id=?", (pid,)).fetchone()[0]
+        for tid in body.track_ids:
+            pos += 1
+            conn.execute("INSERT INTO playlist_tracks(playlist_id,track_id,position,added_at) VALUES(?,?,?,?)",
+                         (pid, tid, pos, now))
+        conn.execute("UPDATE playlists SET updated=? WHERE id=?", (now, pid))
+    return {"ok": True, "added": len(body.track_ids)}
+
+
+@app.delete("/api/playlists/{pid}/entries/{entry_id}")
+def remove_from_playlist(pid: int, entry_id: int, user=Depends(current_user)):
+    with db.session() as conn:
+        _own_playlist(conn, pid, user["id"])
+        conn.execute("DELETE FROM playlist_tracks WHERE id=? AND playlist_id=?", (entry_id, pid))
+        conn.execute("UPDATE playlists SET updated=? WHERE id=?", (int(time.time()), pid))
+    return {"ok": True}
+
+
+@app.put("/api/playlists/{pid}/order")
+def reorder_playlist(pid: int, body: EntryOrder, user=Depends(current_user)):
+    with db.session() as conn:
+        _own_playlist(conn, pid, user["id"])
+        for i, eid in enumerate(body.entry_ids):
+            conn.execute("UPDATE playlist_tracks SET position=? WHERE id=? AND playlist_id=?", (i, eid, pid))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- podcasts
+class FeedIn(BaseModel):
+    feed_url: str
+
+
+class Progress(BaseModel):
+    position: float = 0
+    completed: bool = False
+
+
+@app.get("/api/podcasts")
+def my_podcasts(user=Depends(current_user)):
+    with db.session() as conn:
+        pods = rows(conn.execute(
+            "SELECT p.id, p.title, p.author, p.image_url, p.last_refresh, p.last_error, "
+            "(SELECT MAX(pub_date) FROM episodes WHERE podcast_id=p.id) AS latest, "
+            "(SELECT COUNT(*) FROM episodes e LEFT JOIN episode_progress ep ON ep.episode_id=e.id AND ep.user_id=s.user_id "
+            " WHERE e.podcast_id=p.id AND COALESCE(ep.completed,0)=0 AND e.pub_date > s.created - 14*86400) AS unplayed "
+            "FROM podcasts p JOIN subscriptions s ON s.podcast_id=p.id WHERE s.user_id=? ORDER BY latest DESC",
+            (user["id"],)))
+        latest = rows(conn.execute(
+            EPISODE_SQL + " WHERE e.podcast_id IN (SELECT podcast_id FROM subscriptions WHERE user_id=?) "
+            "ORDER BY e.pub_date DESC LIMIT 30", (user["id"], user["id"])))
+        in_progress = rows(conn.execute(
+            EPISODE_SQL + " WHERE ep.position > 30 AND ep.completed = 0 ORDER BY ep.updated DESC LIMIT 10", (user["id"],)))
+    return {"podcasts": pods, "latest": latest, "in_progress": in_progress}
+
+
+@app.get("/api/podcasts/search")
+def podcast_search(q: str, user=Depends(current_user)):
+    try:
+        return podcasts.search_directory(q)
+    except Exception as exc:
+        raise HTTPException(502, f"Podcast directory search failed: {exc}")
+
+
+@app.post("/api/podcasts")
+def subscribe(body: FeedIn, user=Depends(current_user)):
+    try:
+        with db.session() as conn:
+            pid = podcasts.add(conn, body.feed_url)
+            conn.execute("INSERT OR IGNORE INTO subscriptions(user_id,podcast_id,created) VALUES(?,?,?)",
+                         (user["id"], pid, int(time.time())))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, f"Couldn't add that feed: {exc}")
+    return {"id": pid}
+
+
+@app.get("/api/podcasts/{pid}")
+def podcast(pid: int, user=Depends(current_user)):
+    with db.session() as conn:
+        p = conn.execute("SELECT p.*, (s.user_id IS NOT NULL) AS subscribed FROM podcasts p LEFT JOIN subscriptions s "
+                         "ON s.podcast_id=p.id AND s.user_id=? WHERE p.id=?", (user["id"], pid)).fetchone()
+        if not p:
+            raise HTTPException(404, "Podcast not found")
+        eps = rows(conn.execute(EPISODE_SQL + " WHERE e.podcast_id=? ORDER BY e.pub_date DESC", (user["id"], pid)))
+    out = dict(p)
+    out["subscribed"] = bool(out["subscribed"])
+    return {**out, "episodes": eps}
+
+
+@app.delete("/api/podcasts/{pid}")
+def unsubscribe(pid: int, user=Depends(current_user)):
+    with db.session() as conn:
+        conn.execute("DELETE FROM subscriptions WHERE user_id=? AND podcast_id=?", (user["id"], pid))
+    return {"ok": True}
+
+
+@app.post("/api/podcasts/{pid}/refresh")
+def refresh_podcast(pid: int, user=Depends(current_user)):
+    try:
+        with db.session() as conn:
+            new = podcasts.refresh(conn, pid)
+    except Exception as exc:
+        raise HTTPException(502, f"Refresh failed: {exc}")
+    return {"new": new}
+
+
+@app.post("/api/podcasts/refresh-all")
+def refresh_all(user=Depends(current_user)):
+    threading.Thread(target=podcasts.refresh_all, daemon=True).start()
+    return {"ok": True}
+
+
+@app.get("/api/episodes/{eid}/stream")
+async def stream_episode(eid: int, request: Request, user=Depends(current_user)):
+    with db.session() as conn:
+        e = conn.execute("SELECT audio_url, local_path, mime FROM episodes WHERE id=?", (eid,)).fetchone()
+    if not e:
+        raise HTTPException(404, "Episode not found")
+    if e["local_path"] and os.path.exists(e["local_path"]):
+        return range_file(request, e["local_path"], (e["mime"] or "audio/mpeg").split(";")[0])
+    if e["audio_url"].startswith("https://"):
+        return RedirectResponse(e["audio_url"])
+    # Plain-http feeds get proxied so HTTPS pages don't block them as mixed content.
+    client = httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(30, read=None))
+    headers = {**podcasts.UA}
+    if request.headers.get("range"):
+        headers["Range"] = request.headers["range"]
+    upstream = await client.send(client.build_request("GET", e["audio_url"], headers=headers), stream=True)
+    passthrough = {k: v for k, v in upstream.headers.items()
+                   if k.lower() in ("content-length", "content-range", "accept-ranges")}
+
+    async def body():
+        try:
+            async for chunk in upstream.aiter_bytes(1 << 16):
+                yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    return StreamingResponse(body(), status_code=upstream.status_code, headers=passthrough,
+                             media_type=upstream.headers.get("content-type", "audio/mpeg"))
+
+
+@app.put("/api/episodes/{eid}/progress")
+def episode_progress(eid: int, body: Progress, user=Depends(current_user)):
+    with db.session() as conn:
+        conn.execute("INSERT INTO episode_progress(user_id,episode_id,position,completed,updated) VALUES(?,?,?,?,?) "
+                     "ON CONFLICT(user_id,episode_id) DO UPDATE SET position=excluded.position, "
+                     "completed=excluded.completed, updated=excluded.updated",
+                     (user["id"], eid, body.position, int(body.completed), int(time.time())))
+    return {"ok": True}
+
+
+@app.post("/api/episodes/{eid}/download")
+def download_episode(eid: int, user=Depends(current_user)):
+    podcasts.start_download(eid)
+    return {"ok": True}
+
+
+@app.delete("/api/episodes/{eid}/download")
+def delete_episode_download(eid: int, user=Depends(current_user)):
+    with db.session() as conn:
+        podcasts.delete_download(conn, eid)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- admin
+class NewUser(BaseModel):
+    username: str
+    password: str
+    is_admin: bool = False
+
+
+class ScanIn(BaseModel):
+    full: bool = False
+
+
+@app.get("/api/admin/status")
+def admin_status(user=Depends(admin_user)):
+    with db.session() as conn:
+        c = conn.execute("SELECT (SELECT COUNT(*) FROM tracks), (SELECT COUNT(*) FROM albums), "
+                         "(SELECT COUNT(*) FROM artists), (SELECT COALESCE(SUM(size),0) FROM tracks), "
+                         "(SELECT COALESCE(SUM(duration),0) FROM tracks), (SELECT COUNT(*) FROM podcasts), "
+                         "(SELECT COUNT(*) FROM episodes WHERE local_path IS NOT NULL)").fetchone()
+        last_scan = db.get_meta(conn, "last_scan")
+        last_pod = db.get_meta(conn, "last_podcast_refresh")
+    return {"scan": scanner.status, "music_dirs": [os.path.abspath(d) for d in config.MUSIC_DIRS],
+            "music_dirs_ok": [os.path.isdir(d) for d in config.MUSIC_DIRS],
+            "ffmpeg": bool(FFMPEG), "last_scan": last_scan, "last_podcast_refresh": last_pod,
+            "counts": {"tracks": c[0], "albums": c[1], "artists": c[2], "bytes": c[3], "seconds": c[4],
+                       "podcasts": c[5], "downloaded_episodes": c[6]}}
+
+
+@app.post("/api/admin/scan")
+def admin_scan(body: ScanIn, user=Depends(admin_user)):
+    if scanner.status["running"]:
+        return {"ok": False, "detail": "A scan is already running"}
+    threading.Thread(target=scanner.scan, kwargs={"full": body.full}, daemon=True).start()
+    return {"ok": True}
+
+
+@app.get("/api/admin/users")
+def admin_users(user=Depends(admin_user)):
+    with db.session() as conn:
+        return rows(conn.execute("SELECT id, username, is_admin, created FROM users ORDER BY id"))
+
+
+@app.post("/api/admin/users")
+def admin_create_user(body: NewUser, user=Depends(admin_user)):
+    _validate(Credentials(username=body.username, password=body.password))
+    with db.session() as conn:
+        if conn.execute("SELECT 1 FROM users WHERE username=?", (body.username.strip(),)).fetchone():
+            raise HTTPException(400, "That username is taken")
+        uid = conn.execute("INSERT INTO users(username,pw_hash,is_admin,created) VALUES(?,?,?,?)",
+                           (body.username.strip(), auth.hash_password(body.password), int(body.is_admin),
+                            int(time.time()))).lastrowid
+    return {"id": uid}
+
+
+@app.delete("/api/admin/users/{uid}")
+def admin_delete_user(uid: int, user=Depends(admin_user)):
+    if uid == user["id"]:
+        raise HTTPException(400, "You can't delete yourself")
+    with db.session() as conn:
+        conn.execute("DELETE FROM users WHERE id=?", (uid,))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- frontend
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    return FileResponse(os.path.join(STATIC, "manifest.webmanifest"), media_type="application/manifest+json")
+
+
+@app.get("/{path:path}")
+def spa(path: str):
+    if path.startswith("api/"):
+        raise HTTPException(404, "Not found")
+    return FileResponse(os.path.join(STATIC, "index.html"), headers={"Cache-Control": "no-cache"})

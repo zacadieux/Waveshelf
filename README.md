@@ -1,0 +1,133 @@
+# Waveshelf
+
+A self-hosted music and podcast streaming server with a Spotify-style web player. Point it at your music folder, open it in a browser (or install it to your phone's home screen), and stream your own library and podcasts from anywhere.
+
+## Features
+
+**Music**
+- Scans your folders (MP3, FLAC, M4A/AAC, OGG, Opus, WAV, WMA, AIFF and more) and reads tags and embedded or folder artwork (`cover.jpg`, `folder.jpg`, …)
+- Browse by album, artist or song, with search across everything
+- Liked Songs, playlists (drag to reorder), queue, shuffle, repeat, and "start radio from this song"
+- Home page with recently played, your top songs this month, recently added, and random albums to rediscover
+- Compilations without an "album artist" tag are grouped under **Various Artists** automatically
+- Optional on-the-fly transcoding with ffmpeg (320/192/128/96 kbps) to save data on phones. Formats browsers can't play, such as WMA and AIFF, are converted automatically.
+- New files are picked up by an hourly re-scan, or press **Scan** in Settings
+
+**Podcasts**
+- Search the Apple Podcasts directory, or paste any RSS feed URL
+- Feeds are refreshed automatically, and new episodes appear on Home
+- Remembers where you stopped each episode, has a "Continue listening" row and played/unplayed marks
+- Playback speed control (0.75×–2×)
+- Episodes can be downloaded to the server so they keep working if the feed removes them
+
+**Player**
+- Lock-screen and headphone controls (Media Session API), keyboard shortcuts, and a queue that is remembered between visits
+- Works on phones; use "Add to Home Screen" to install it like an app
+- Multiple users, each with their own likes, playlists, history and podcast subscriptions. The first account is the admin.
+
+## Quick start (Docker)
+
+```bash
+# 1. edit docker-compose.yml: change /srv/media/music to your music folder
+docker compose up -d --build
+# 2. open http://YOUR-SERVER:8080 and create the admin account
+```
+
+You can run it alongside Jellyfin on the same machine. Mount the same music folder read-only into both containers.
+
+## Running without Docker (Ubuntu)
+
+```bash
+sudo apt install python3-venv ffmpeg
+cd waveshelf
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+MUSIC_DIRS=/path/to/music DATA_DIR=./data uvicorn app.main:app --host 0.0.0.0 --port 8080
+```
+
+To run it as a service, create `/etc/systemd/system/waveshelf.service`:
+
+```ini
+[Unit]
+Description=Waveshelf music server
+After=network-online.target
+
+[Service]
+User=YOUR_USER
+WorkingDirectory=/opt/waveshelf
+Environment=MUSIC_DIRS=/srv/media/music
+Environment=DATA_DIR=/opt/waveshelf/data
+ExecStart=/opt/waveshelf/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8080
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then run `sudo systemctl enable --now waveshelf`.
+
+## Configuration
+
+All configuration is done with environment variables.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `MUSIC_DIRS` | `./music` | Music folders, comma separated |
+| `DATA_DIR` | `./data` | Where the database, artwork cache and podcast downloads are stored |
+| `PODCAST_DIR` | `$DATA_DIR/podcasts` | Where downloaded episodes go |
+| `SCAN_ON_START` | `true` | Scan the library when the server starts |
+| `SCAN_INTERVAL_MIN` | `60` | Re-scan every N minutes (`0` = off) |
+| `PODCAST_REFRESH_HOURS` | `2` | Check feeds every N hours (`0` = off) |
+| `ALLOW_SIGNUP` | `false` | Let people create accounts from the login page |
+| `COOKIE_SECURE` | `false` | Set to `true` when served over HTTPS |
+| `SESSION_DAYS` | `90` | How long a login lasts |
+
+## Putting it on a domain with HTTPS (e.g. music.cadicarp.com)
+
+Point a DNS A record at the machine, then put a reverse proxy in front of it. With **Caddy**, HTTPS certificates are issued automatically:
+
+```
+music.cadicarp.com {
+    reverse_proxy localhost:8080
+}
+```
+
+With **nginx**:
+
+```nginx
+server {
+    server_name music.cadicarp.com;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;          # smoother streaming
+        client_max_body_size 10m;
+    }
+}
+```
+
+Once it's on HTTPS, set `COOKIE_SECURE=true`.
+
+> **Note:** Waveshelf is a long-running Python process that needs to read your music files. It won't run on Hostinger *shared/web* hosting. It needs a VPS or (better) the home server where your music already lives. If it runs at home, a Cloudflare Tunnel or Tailscale lets you reach it from outside without opening ports.
+
+## Tips
+
+- **Tag your files.** Artist, album, album artist, track number and year give the best results. [MusicBrainz Picard](https://picard.musicbrainz.org/) can fix a messy library in bulk.
+- If you rename or move files, the next scan treats them as new songs, so they drop out of playlists and likes.
+- If a drive is unplugged or a music folder is empty during a scan, Waveshelf skips that folder instead of deleting its songs from the library.
+- **Full rescan** in Settings re-reads every tag and all artwork. Use it after a big retagging session.
+- The API is documented at `/api/docs`. Every endpoint accepts `Authorization: Bearer <token>` (the token is returned by `/api/login`), so you can build your own clients.
+
+## Project layout
+
+```
+app/
+  main.py       API routes, streaming, transcoding
+  scanner.py    library scanner (mutagen)
+  podcasts.py   RSS feeds, directory search, downloads
+  auth.py       passwords (PBKDF2) and sessions
+  db.py         SQLite schema
+  static/       web player (plain HTML/CSS/JS, no build step)
+```

@@ -1,0 +1,35 @@
+"""Runtime configuration, read from environment variables."""
+import os
+import re
+
+
+def _list(value: str) -> list[str]:
+    return [p.strip() for p in re.split(r"[,:;]", value or "") if p.strip()]
+
+
+def _bool(value: str | None, default: bool) -> bool:
+    if value is None or value == "":
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+# Folders containing your music (comma separated). Scanned recursively.
+MUSIC_DIRS = _list(os.environ.get("MUSIC_DIRS", "./music"))
+# Where the database, cover cache and podcast downloads live.
+DATA_DIR = os.path.abspath(os.environ.get("DATA_DIR", "./data"))
+PODCAST_DIR = os.path.abspath(os.environ.get("PODCAST_DIR", os.path.join(DATA_DIR, "podcasts")))
+COVER_DIR = os.path.join(DATA_DIR, "covers")
+DB_PATH = os.path.join(DATA_DIR, "waveshelf.db")
+
+SCAN_ON_START = _bool(os.environ.get("SCAN_ON_START"), True)
+# Re-scan the library every N minutes (0 = only on start / manual).
+SCAN_INTERVAL_MIN = int(os.environ.get("SCAN_INTERVAL_MIN", "60") or 0)
+# Check podcast feeds for new episodes every N hours (0 = manual only).
+PODCAST_REFRESH_HOURS = float(os.environ.get("PODCAST_REFRESH_HOURS", "2") or 0)
+# Let anyone create an account from the login page (otherwise admins add users).
+ALLOW_SIGNUP = _bool(os.environ.get("ALLOW_SIGNUP"), False)
+# Mark the session cookie Secure (set to true when served over HTTPS).
+COOKIE_SECURE = _bool(os.environ.get("COOKIE_SECURE"), False)
+SESSION_DAYS = int(os.environ.get("SESSION_DAYS", "90"))
+
+APP_NAME = os.environ.get("APP_NAME", "Waveshelf")
