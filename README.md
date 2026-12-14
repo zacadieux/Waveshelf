@@ -155,7 +155,29 @@ app/
   auth.py       passwords (PBKDF2) and sessions
   db.py         SQLite schema
   static/       web player (plain HTML/CSS/JS, no build step)
+android/        Android app (Kotlin, Media3) with built-in updater
 ```
+
+## Android app
+
+The `android/` folder has a Waveshelf app for Android 8 and newer. It shows your Waveshelf screens and plays through Android's own media player, so:
+
+- music keeps playing with the screen off or while you use other apps
+- you get controls on the lock screen, in the notification, and from headphones, Bluetooth and your car
+- songs play back to back with no gap, even in the background
+
+**Install:** download the latest `Waveshelf-x.y.z.apk` from [Releases](https://github.com/zacadieux/Waveshelf/releases) on your phone and open it (allow "install unknown apps" for your browser when asked). On first launch, enter your server's address, such as `music.cadicarp.com` or `192.168.1.20:8080`.
+
+**Updates:** the app checks for new versions every few hours and offers to install them. Before installing, it verifies the download's checksum and that it's signed with the same key as your installed app. You can also check now from **Settings → Android app**.
+
+**Publishing a new version** (for the maintainer):
+1. Add a section for the new version to `android/CHANGELOG.md`. Its text becomes the "what's new" note in the update prompt.
+2. Push a tag: `git tag android-v1.1.0 && git push origin android-v1.1.0`
+3. GitHub Actions builds and signs the APK and publishes the release. Installed apps pick it up automatically.
+
+Signing uses two repository secrets: `WAVESHELF_KEYSTORE` (the keystore, base64-encoded) and `WAVESHELF_KEYSTORE_PASSWORD`. **Keep a backup of the keystore.** Android only installs updates signed with the same key, so if it's lost, everyone has to uninstall and reinstall.
+
+Every push that changes `android/` also builds a test APK, which you can download under the workflow run's Artifacts. Test builds are signed with a throwaway key, so uninstall a test build before installing a real release.
 
 ## Credits
 
