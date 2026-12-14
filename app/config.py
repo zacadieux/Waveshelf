@@ -51,5 +51,8 @@ PODCAST_COUNTRY = (os.environ.get("PODCAST_COUNTRY") or "us").strip().lower()
 PODCASTINDEX_KEY = (os.environ.get("PODCASTINDEX_KEY") or "").strip()
 PODCASTINDEX_SECRET = (os.environ.get("PODCASTINDEX_SECRET") or "").strip()
 YOUTUBE_PODCASTS = _bool(os.environ.get("YOUTUBE_PODCASTS"), True)
+# Netscape-format cookies.txt from a browser signed in to YouTube, for when YouTube asks the server to "confirm you're not a bot"
+YOUTUBE_COOKIES = os.environ.get("YOUTUBE_COOKIES") or (os.path.join(DATA_DIR, "youtube-cookies.txt")
+                                                        if os.path.exists(os.path.join(DATA_DIR, "youtube-cookies.txt")) else None)
 
 APP_NAME = os.environ.get("APP_NAME", "Waveshelf")

@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -743,43 +744,126 @@ async def stream_episode(eid: int, request: Request, user=Depends(current_user))
         return range_file(request, e["local_path"], (e["mime"] or "audio/mpeg").split(";")[0])
     if e["audio_url"].startswith("ytdl:"):
         # YouTube: find the audio stream with yt-dlp, then relay it (YouTube links only work from the server).
-        try:
-            src = await asyncio.to_thread(podcast_sources.youtube_audio, e["audio_url"][5:])
-        except Exception as exc:
-            raise HTTPException(502, f"YouTube wouldn't give the audio for this video: {exc}")
-        if src.get("duration"):
-            with db.session() as conn:
-                conn.execute("UPDATE episodes SET duration=? WHERE id=? AND duration IS NULL", (src["duration"], eid))
-        return await _relay(src["url"], request, src.get("headers"), src.get("mime"))
+        video_id = e["audio_url"][5:]
+        for attempt in (0, 1):
+            try:
+                src = await asyncio.to_thread(podcast_sources.youtube_audio, video_id, attempt == 1)
+            except Exception as exc:
+                log.warning("YouTube audio for %s failed: %s", video_id, exc)
+                raise HTTPException(502, podcast_sources.explain_youtube_error(exc))
+            if src.get("duration"):
+                with db.session() as conn:
+                    conn.execute("UPDATE episodes SET duration=? WHERE id=? AND duration IS NULL", (src["duration"], eid))
+            try:
+                # YouTube slows down big requests, so ask for 10 MB at a time; players fetch the next piece themselves.
+                return await _relay(src["url"], request, src.get("headers"), src.get("mime"), chunk=10 << 20)
+            except UpstreamError as exc:
+                if attempt == 0 and exc.status in (403, 410):
+                    continue  # the saved link expired or was tied to an old address: get a fresh one
+                raise HTTPException(502, f"YouTube refused the audio stream (HTTP {exc.status}).")
     if e["audio_url"].startswith("https://"):
         return RedirectResponse(e["audio_url"])
     # Plain-http feeds get proxied so HTTPS pages don't block them as mixed content.
-    return await _relay(e["audio_url"], request)
+    try:
+        return await _relay(e["audio_url"], request)
+    except UpstreamError as exc:
+        raise HTTPException(502, f"The podcast's host answered HTTP {exc.status} for this episode.")
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"Couldn't reach the podcast's host: {exc.__class__.__name__}")
 
 
-async def _relay(url: str, request: Request, extra_headers: dict | None = None, mime: str | None = None):
-    """Stream a remote file through the server, passing byte ranges so seeking works."""
+class UpstreamError(Exception):
+    def __init__(self, status: int):
+        super().__init__(status)
+        self.status = status
+
+
+async def _relay(url: str, request: Request, extra_headers: dict | None = None, mime: str | None = None,
+                 chunk: int | None = None):
+    """Stream a remote file through the server, passing byte ranges so seeking works.
+    With `chunk`, the server fetches the file from upstream in pieces of that size (YouTube slows down big
+    requests) but still sends the player one continuous response."""
     client = httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(30, read=None))
     headers = {**podcasts.UA, **(extra_headers or {})}
-    if request.headers.get("range"):
+    first, last = 0, None
+    m = re.match(r"bytes=(\d+)-(\d*)$", (request.headers.get("range") or "").strip())
+    if m:
+        first, last = int(m.group(1)), (int(m.group(2)) if m.group(2) else None)
+
+    def piece_end(start):
+        end = start + chunk - 1
+        return end if last is None else min(end, last)
+
+    if chunk:
+        headers["Range"] = f"bytes={first}-{piece_end(first)}"
+    elif request.headers.get("range"):
         headers["Range"] = request.headers["range"]
-    upstream = await client.send(client.build_request("GET", url, headers=headers), stream=True)
-    passthrough = {k: v for k, v in upstream.headers.items()
-                   if k.lower() in ("content-length", "content-range", "accept-ranges")}
-
-    async def body():
-        try:
-            async for chunk in upstream.aiter_bytes(1 << 16):
-                yield chunk
-        finally:
-            await upstream.aclose()
-            await client.aclose()
-
+    try:
+        upstream = await client.send(client.build_request("GET", url, headers=headers), stream=True)
+    except Exception:
+        await client.aclose()
+        raise
+    if upstream.status_code >= 400 and upstream.status_code != 416:
+        status = upstream.status_code
+        await upstream.aclose()
+        await client.aclose()
+        raise UpstreamError(status)
     ctype = upstream.headers.get("content-type", "")
     if mime and (not ctype or ctype.startswith(("video/", "application/octet"))):
         ctype = mime  # YouTube labels audio-only streams as video
-    return StreamingResponse(body(), status_code=upstream.status_code, headers=passthrough,
-                             media_type=ctype or "audio/mpeg")
+    ctype = ctype or "audio/mpeg"
+
+    total = None
+    cr = re.match(r"bytes (\d+)-(\d+)/(\d+)", upstream.headers.get("content-range", ""))
+    if chunk and upstream.status_code == 206 and cr:
+        total = int(cr.group(3))
+    if total is None:
+        # Plain pass-through (no chunking needed, or upstream ignored the range)
+        passthrough = {k: v for k, v in upstream.headers.items()
+                       if k.lower() in ("content-length", "content-range", "accept-ranges")}
+        passthrough.setdefault("accept-ranges", "bytes")
+
+        async def body():
+            try:
+                async for piece in upstream.aiter_bytes(1 << 16):
+                    yield piece
+            finally:
+                await upstream.aclose()
+                await client.aclose()
+
+        return StreamingResponse(body(), status_code=upstream.status_code, headers=passthrough, media_type=ctype)
+
+    end = total - 1 if last is None else min(last, total - 1)
+
+    async def pieces():
+        resp, pos = upstream, first
+        try:
+            while True:
+                async for data in resp.aiter_bytes(1 << 16):
+                    pos += len(data)
+                    yield data
+                await resp.aclose()
+                if pos > end:
+                    return
+                for attempt in range(3):
+                    resp = await client.send(client.build_request(
+                        "GET", url, headers={**headers, "Range": f"bytes={pos}-{piece_end(pos)}"}), stream=True)
+                    if resp.status_code == 206:
+                        break
+                    await resp.aclose()
+                    await asyncio.sleep(1 + attempt)
+                else:
+                    log.warning("Upstream stopped sending pieces of %s at byte %d", url[:80], pos)
+                    return
+        finally:
+            await resp.aclose()
+            await client.aclose()
+
+    out_headers = {"accept-ranges": "bytes", "content-length": str(end - first + 1)}
+    status = 200
+    if request.headers.get("range"):
+        status, out_headers["content-range"] = 206, f"bytes {first}-{end}/{total}"
+    return StreamingResponse(pieces(), status_code=status, headers=out_headers, media_type=ctype)
 
 
 @app.put("/api/episodes/{eid}/progress")

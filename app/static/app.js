@@ -172,7 +172,8 @@ function loadAt(i, { autoplay = true, startAt = null } = {}) {
   audio.src = sourceFor(it, start);
   audio.playbackRate = it.type === 'episode' ? (S.settings.rate || 1) : 1;
   if (!P.transcoding && start) audio.addEventListener('loadedmetadata', () => { audio.currentTime = start; }, { once: true });
-  if (autoplay) audio.play().catch(err => { if (err.name !== 'AbortError') toast('Playback failed: ' + err.message, true); });
+  // NotSupportedError = the file didn't load; the 'error' handler explains why.
+  if (autoplay) audio.play().catch(err => { if (!['AbortError', 'NotSupportedError'].includes(err.name)) toast('Playback failed: ' + err.message, true); });
   renderNowPlaying();
   persistQueue();
 }
@@ -286,10 +287,21 @@ audio.addEventListener('ended', () => {
   if (it?.type === 'episode') saveEpisodeProgress(true, true);
   next(true);
 });
-audio.addEventListener('error', () => {
+audio.addEventListener('error', async () => {
   if (!audio.src || audio.src === location.href) return;
   const it = cur();
-  toast(`Can't play "${it?.title || 'this file'}"${it && NEEDS_TRANSCODE.has(it.format) && !S.me?.transcoding ? ' (install ffmpeg on the server to play this format)' : ''}`, true);
+  const name = `"${it?.title || 'this file'}"`;
+  if (it && NEEDS_TRANSCODE.has(it.format) && !S.me?.transcoding) return toast(`Can't play ${name} (install ffmpeg on the server to play this format)`, true);
+  // Ask the server why: it explains YouTube refusals, dead podcast links and so on.
+  let why = '';
+  if (it) {
+    try {
+      const r = await fetch(urlFor(it), { headers: { Range: 'bytes=0-1' }, credentials: 'same-origin', redirect: 'manual' });
+      if (r.type === 'opaqueredirect') why = "the podcast's host didn't send playable audio. Try Download in the episode's menu";
+      else if (!r.ok) { try { why = (await r.json()).detail || ''; } catch { why = `HTTP ${r.status}`; } }
+    } catch { why = "the server couldn't be reached"; }
+  }
+  toast(`Can't play ${name}${why ? ': ' + why : ''}`, true);
 });
 
 if (NATIVE) {

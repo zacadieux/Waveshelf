@@ -8,6 +8,7 @@
 import hashlib
 import html as html_lib
 import logging
+import os
 import re
 import threading
 import time
@@ -238,7 +239,31 @@ def _youtube_page_info(url: str) -> dict:
 def _ytdlp(opts: dict):
     import yt_dlp
     base = {"quiet": True, "no_warnings": True, "noprogress": True, "socket_timeout": 30}
+    if config.YOUTUBE_COOKIES and os.path.exists(config.YOUTUBE_COOKIES):
+        base["cookiefile"] = config.YOUTUBE_COOKIES
     return yt_dlp.YoutubeDL({**base, **opts})
+
+
+def explain_youtube_error(exc: Exception) -> str:
+    """yt-dlp's error, in words that say what to do about it."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", str(exc)).replace("ERROR: ", "").strip()
+    low = text.lower()
+    if "confirm your age" in low or "age-restricted" in low or "age restricted" in low:
+        return "This video is age-restricted. Add youtube-cookies.txt from a signed-in browser to play it."
+    if "not a bot" in low or "not a robot" in low:
+        return ("YouTube is asking this server to prove it isn't a bot. Export cookies from a browser signed in to "
+                "YouTube as youtube-cookies.txt into Waveshelf's data folder, then try again.")
+    if "private video" in low or "members-only" in low or "join this channel" in low:
+        return "This video is private or for channel members only."
+    if "live event" in low or "premieres in" in low or "premiere will begin" in low:
+        return "This video hasn't started yet (it's a scheduled premiere or live stream)."
+    if "requested format" in low or "only images are available" in low or "signature" in low or "challenge" in low:
+        return ("YouTube changed something and the server's copy of yt-dlp can't read this video yet. "
+                "Re-pull the Waveshelf image (it's rebuilt weekly with the newest yt-dlp).")
+    if "video unavailable" in low or "not available in your country" in low or "removed" in low or "copyright" in low \
+            or "terminated" in low:
+        return "YouTube says this video isn't available here."
+    return "YouTube wouldn't give the audio: " + text[:300]
 
 
 def _ytdlp_channel_id(url: str) -> str | None:
@@ -279,9 +304,9 @@ def youtube_backfill(feed_url: str, limit: int = 60) -> list[dict]:
 _audio_cache: dict[str, tuple[float, dict]] = {}
 
 
-def youtube_audio(video_id: str) -> dict:
+def youtube_audio(video_id: str, fresh: bool = False) -> dict:
     """Direct audio stream for a video: {url, headers, duration}. Cached until the link expires."""
-    hit = _audio_cache.get(video_id)
+    hit = None if fresh else _audio_cache.get(video_id)
     if hit and hit[0] > time.time() + 300:
         return hit[1]
     with _ytdlp({"format": "bestaudio[ext=m4a]/bestaudio/best", "noplaylist": True}) as y:

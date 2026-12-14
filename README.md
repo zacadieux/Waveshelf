@@ -117,6 +117,7 @@ All configuration is done with environment variables.
 | `PODCAST_COUNTRY` | `us` | Country for Apple's podcast directory and charts |
 | `PODCASTINDEX_KEY`, `PODCASTINDEX_SECRET` | – | Optional: search [Podcast Index](https://podcastindex.org) too (millions of independent shows). Get a free key at [api.podcastindex.org](https://api.podcastindex.org). |
 | `YOUTUBE_PODCASTS` | `true` | Follow YouTube channels and playlists as podcasts. The Docker image is rebuilt weekly so yt-dlp keeps up with YouTube changes. |
+| `YOUTUBE_COOKIES` | `/data/youtube-cookies.txt` if present | Only needed if YouTube episodes fail with "prove it isn't a bot". Use a browser extension such as "Get cookies.txt LOCALLY" while signed in to YouTube, and save the file as `youtube-cookies.txt` in Waveshelf's data folder. Nothing needs restarting. |
 | `ACOUSTID_API_KEY` | – | Optional: identifies untagged songs by their sound. Get a free key at [acoustid.org](https://acoustid.org/new-application). The Docker image already includes `fpcalc`. |
 
 **About the first lookup:** MusicBrainz allows about one request per second, and each album takes 2–3 requests. A library of 1,000 albums takes roughly an hour the first time. After that, only new music is looked up. Progress is shown under **Settings → Online music info**, and you can keep listening while it runs.
