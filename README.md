@@ -156,3 +156,7 @@ app/
   db.py         SQLite schema
   static/       web player (plain HTML/CSS/JS, no build step)
 ```
+
+## Credits
+
+Typefaces: [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) and [Instrument Sans](https://github.com/Instrument/instrument-sans), both under the SIL Open Font License. They are bundled in `app/static/fonts`, so the app works without internet access.

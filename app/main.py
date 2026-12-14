@@ -151,16 +151,19 @@ def range_file(request: Request, path: str, media_type: str) -> Response:
 
 def placeholder_svg(label: str, seed: str) -> Response:
     h = int(hashlib.md5(seed.encode()).hexdigest()[:6], 16)
-    hue1, hue2 = h % 360, (h // 360 + 140) % 360
+    # Muted, sleeve-like colours (oxblood, moss, slate, ochre…) that sit well on the walnut theme.
+    hue1 = (h % 360)
+    hue2 = (hue1 + 25) % 360
     words = [w for w in label.replace("&", " ").split() if w[:1].isalnum()]
     initials = "".join(w[0] for w in words[:2]).upper() or "♪"
     initials = initials.replace("<", "").replace("&", "")
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300">
 <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-<stop offset="0" stop-color="hsl({hue1},55%,42%)"/><stop offset="1" stop-color="hsl({hue2},60%,22%)"/></linearGradient></defs>
+<stop offset="0" stop-color="hsl({hue1},32%,36%)"/><stop offset="1" stop-color="hsl({hue2},30%,20%)"/></linearGradient></defs>
 <rect width="300" height="300" fill="url(#g)"/>
-<text x="150" y="150" dy=".35em" text-anchor="middle" font-family="system-ui,sans-serif" font-size="110"
- font-weight="700" fill="rgba(255,255,255,.85)">{initials}</text></svg>"""
+<rect x="18" y="18" width="264" height="264" fill="none" stroke="rgba(240,232,220,.18)" stroke-width="2"/>
+<text x="34" y="262" font-family="Arial Narrow,Avenir Next Condensed,system-ui,sans-serif" font-size="96"
+ font-weight="700" letter-spacing="-4" fill="rgba(240,232,220,.82)">{initials}</text></svg>"""
     # Short cache: real artwork may arrive from the online lookup shortly.
     return Response(svg, media_type="image/svg+xml", headers={"Cache-Control": "no-cache"})
 

@@ -340,7 +340,7 @@ document.addEventListener('keydown', e => {
   else if (e.code === 'ArrowLeft' && e.shiftKey) prev();
   else if (e.code === 'ArrowRight') seek(curTime() + 10);
   else if (e.code === 'ArrowLeft') seek(curTime() - 10);
-  else if (e.key === '/') { e.preventDefault(); location.hash = '#/search'; }
+  else if (e.key === '/') { e.preventDefault(); $('#search-input').focus(); }
 });
 
 // broken artwork (dead feed images etc.) -> neutral placeholder
@@ -371,7 +371,8 @@ function setLikedEverywhere(id, liked) {
 }
 async function loadPlaylists() {
   S.playlists = await api('/playlists');
-  $('#side-playlists').innerHTML = S.playlists.map(p => `<a class="side-item" href="#/playlist/${p.id}" data-pl="${p.id}">
+  const side = $('#side-playlists');
+  if (side) side.innerHTML = S.playlists.map(p => `<a class="side-item" href="#/playlist/${p.id}" data-pl="${p.id}">
     <img src="/api/covers/playlist/${p.id}?v=${p.updated}-${p.track_count}" alt="" loading="lazy"><span>${esc(p.name)}</span></a>`).join('');
   highlightNav();
 }
@@ -462,6 +463,13 @@ async function removeFromPlaylist(list, i) {
 
 // ------------------------------------------------------------------ rendering helpers
 const coverUrl = { album: id => `/api/covers/album/${id}`, artist: id => `/api/covers/artist/${id}`, podcast: id => `/api/covers/podcast/${id}` };
+function hero(art, title, meta, { round = false, vinyl = true } = {}) {
+  const artHtml = art.startsWith('<') ? art : `<img class="sleeve-art" src="${esc(art)}" alt="">`;
+  const label = art.startsWith('<') ? '' : `<img src="${esc(art)}" alt="">`;
+  return `<header class="hero ${round ? 'hero-round' : ''}">
+    <div class="sleeve ${vinyl ? 'with-vinyl' : ''}">${vinyl ? `<div class="vinyl" aria-hidden="true">${label}</div>` : ''}${artHtml}</div>
+    <div class="hero-text"><h1>${esc(title)}</h1>${meta}</div></header>`;
+}
 function releaseKind(a) {
   const sec = (a.secondary_types || '').split(',').map(x => x.trim()).filter(Boolean);
   if (sec.includes('Compilation') || a.artist === 'Various Artists') return 'Compilation';
@@ -486,16 +494,16 @@ function fullDate(d) {
 function albumCard(a, sub) {
   return `<div class="card" data-href="#/album/${a.id}"><div class="art"><img src="${coverUrl.album(a.id)}" alt="" loading="lazy">
     <button class="fab hover-play" data-act="play-album" data-id="${a.id}" title="Play">${ICON.play}</button></div>
-    <div class="t ellipsis">${esc(a.title)}</div><div class="s ellipsis">${esc(sub ?? `${a.year ? a.year + ' · ' : ''}${a.artist}`)}</div></div>`;
+    <div class="t ellipsis">${esc(a.title)}</div><div class="s"><span class="ellipsis">${esc(sub ?? a.artist ?? '')}</span>${a.year ? `<span class="yr">${a.year}</span>` : ''}</div></div>`;
 }
 function artistCard(a) {
   return `<div class="card round-art" data-href="#/artist/${a.id}"><div class="art"><img src="${coverUrl.artist(a.id)}" alt="" loading="lazy">
     <button class="fab hover-play" data-act="play-artist" data-id="${a.id}" title="Play">${ICON.play}</button></div>
-    <div class="t ellipsis">${esc(a.name)}</div><div class="s">Artist${a.album_count ? ' · ' + plural(a.album_count, 'album') : ''}</div></div>`;
+    <div class="t ellipsis">${esc(a.name)}</div><div class="s">${a.album_count ? plural(a.album_count, 'album') : 'Artist'}</div></div>`;
 }
 function podcastCard(p) {
   return `<div class="card" data-href="#/podcast/${p.id}"><div class="art"><img src="${esc(p.image_url || coverUrl.podcast(p.id))}" alt="" loading="lazy"></div>
-    <div class="t ellipsis">${esc(p.title || 'Podcast')}</div><div class="s ellipsis">${esc(p.author || '')}${p.unplayed ? ` · <span class="badge green">${p.unplayed} new</span>` : ''}</div></div>`;
+    <div class="t ellipsis">${esc(p.title || 'Podcast')}</div><div class="s ellipsis">${p.unplayed ? `<span class="badge green">${p.unplayed} new</span> ` : ''}${esc(p.author || '')}</div></div>`;
 }
 function playlistCard(p) {
   return `<div class="card" data-href="#/playlist/${p.id}"><div class="art"><img src="/api/covers/playlist/${p.id}?v=${p.updated || ''}-${p.track_count}" alt="" loading="lazy"></div>
@@ -514,7 +522,7 @@ function trackList(tracks, { showAlbum = true, showCover = true, numbering = 'in
     if (multiDisc && (t.disc_no || 1) !== lastDisc) { lastDisc = t.disc_no || 1; disc = `<div class="disc">Disc ${lastDisc}</div>`; }
     const n = numbering === 'track' ? (t.track_no || i + 1) : i + 1;
     return `${disc}<div class="tr ${t.id === playingId ? 'playing' : ''}" data-list="${listId}" data-i="${i}" data-id="${t.id}" ${playlistId ? 'draggable="true"' : ''}>
-      <div class="num"><span>${n}</span></div>
+      <div class="num"><span>${n}</span><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span></div>
       <div class="main">${showCover ? `<img src="${coverUrl.album(t.album_id)}" alt="" loading="lazy">` : ''}
         <div><div class="ttl ellipsis">${esc(t.title)}</div><div class="sub ellipsis"><a href="#/artist/${t.artist_id}">${esc(t.artist)}</a></div></div></div>
       ${showAlbum ? `<div class="alb ellipsis"><a href="#/album/${t.album_id}">${esc(t.album)}</a></div>` : ''}
@@ -523,7 +531,7 @@ function trackList(tracks, { showAlbum = true, showCover = true, numbering = 'in
       <button class="icon-btn more" data-act="more" title="More">⋯</button></div>`;
   }).join('');
   return `<div class="tracks ${showAlbum ? '' : 'no-album'}" data-listid="${listId}">
-    <div class="tr head"><div class="num">#</div><div>Title</div>${showAlbum ? '<div>Album</div>' : ''}<div></div><div class="dur">⏱</div><div></div></div>${rows}</div>`;
+    ${rows}</div>`;
 }
 
 function episodeRow(e, { showPodcast = false, compact = false } = {}) {
@@ -550,8 +558,10 @@ function episodeRow(e, { showPodcast = false, compact = false } = {}) {
       </div></div></div>`;
 }
 
-function setGradient(color) { $('#main').style.setProperty('--grad', color || '#1b2430'); }
+// Pages with artwork get a faint lamp-glow in the artwork's colour; everything else stays plain walnut.
+function setGradient() { $('#view').style.setProperty('--glow', 'transparent'); }
 async function gradientFromImage(url) {
+  setGradient();
   try {
     const img = new Image(); img.src = url; await img.decode();
     const c = document.createElement('canvas'); c.width = c.height = 8;
@@ -559,7 +569,7 @@ async function gradientFromImage(url) {
     const d = ctx.getImageData(0, 0, 8, 8).data; let r = 0, g = 0, b = 0;
     for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
     const n = d.length / 4;
-    setGradient(`rgb(${r / n * .6 | 0},${g / n * .6 | 0},${b / n * .6 | 0})`);
+    $('#view').style.setProperty('--glow', `rgba(${r / n | 0},${g / n | 0},${b / n | 0},.22)`);
   } catch { }
 }
 
@@ -645,19 +655,18 @@ const views = {
     const quick = [`<a href="#/liked"><span class="liked-art">♥</span>Liked Songs</a>`,
       ...S.playlists.slice(0, 5).map(p => `<a href="#/playlist/${p.id}"><img src="/api/covers/playlist/${p.id}?v=${p.updated}-${p.track_count}" alt="">${esc(p.name)}</a>`)];
     const topId = d.top_tracks.length ? registerList(d.top_tracks.map(trackItem)) : null;
-    return `<h1 class="page">${greet}</h1>
-      <div class="quick">${quick.join('')}</div>
-      ${d.recent_plays.length ? `<h2 class="sec">Recently played</h2><div class="grid">${uniqueAlbums(d.recent_plays).slice(0, 6).map(t => albumCard({ id: t.album_id, title: t.album }, t.album_artist)).join('')}</div>` : ''}
+    return `<h1 class="page greet">${greet}, ${esc(S.me.username)}</h1>
+      <div class="quick">${quick.join('')}<a href="#" data-act="new-playlist" class="quick-new"><span class="liked-art">+</span>New playlist</a></div>
+      ${d.recent_plays.length ? `<h2 class="sec">Recently played</h2><div class="grid">${uniqueAlbums(d.recent_plays).slice(0, 8).map(t => albumCard({ id: t.album_id, title: t.album }, t.album_artist)).join('')}</div>` : ''}
       ${d.episodes.length ? `<h2 class="sec">New episodes <a href="#/podcasts">Show all</a></h2><div class="episodes">${d.episodes.slice(0, 4).map(e => episodeRow(e, { showPodcast: true, compact: true })).join('')}</div>` : ''}
       ${d.top_tracks.length ? `<h2 class="sec">Your top songs this month <a href="#" data-act="play-list" data-list="${topId}">Play all</a></h2>${trackList(d.top_tracks.slice(0, 5), { id: topId })}` : ''}
       ${d.recent_albums.length ? `<h2 class="sec">Recently added <a href="#/library/albums">Show all</a></h2><div class="grid">${d.recent_albums.map(a => albumCard(a)).join('')}</div>` : ''}
       ${d.random_albums.length > 6 ? `<h2 class="sec">Rediscover <a href="#" data-act="shuffle-all">Shuffle everything</a></h2><div class="grid">${d.random_albums.map(a => albumCard(a)).join('')}</div>` : ''}
-      <p class="muted" style="margin-top:30px">${d.counts.tracks.toLocaleString()} songs · ${d.counts.albums.toLocaleString()} albums · ${d.counts.artists.toLocaleString()} artists</p>`;
+      <p class="shelf-count">${d.counts.tracks.toLocaleString()} songs, ${d.counts.albums.toLocaleString()} albums and ${d.counts.artists.toLocaleString()} artists on your shelf.</p>`;
   },
 
   async search(params) {
     setGradient('#1b2430');
-    $('#search-wrap').classList.remove('hidden');
     const q = params.get('q') || '';
     const input = $('#search-input');
     if (document.activeElement !== input) input.value = q;
@@ -689,7 +698,7 @@ const views = {
       const types = [['', 'All'], ['album', 'Albums'], ['single', 'Singles & EPs'], ['compilation', 'Compilations'], ['live', 'Live'], ['soundtrack', 'Soundtracks']];
       extra = `<span class="type-chips">${types.map(([v, l]) => `<a class="chip small ${v === type ? 'active' : ''}" href="#/library/albums?sort=${sort}${v ? '&type=' + v : ''}">${l}</a>`).join('')}</span>`
         + sortSelect(['recent:Recently added', 'name:Name', 'artist:Artist', 'year:Year', 'random:Random'], sort, 'albums');
-      body = albums.length ? `<div class="grid">${albums.map(a => albumCard(a, sort === 'year' || sort === 'artist' ? `${a.year || '—'} · ${a.artist}` : undefined)).join('')}</div>`
+      body = albums.length ? `<div class="grid">${albums.map(a => albumCard(a)).join('')}</div>`
         : type ? '<div class="empty"><h3>Nothing here</h3><p>Release types come from the online lookup; unmatched albums only show under “All”.</p></div>' : emptyLib();
     } else if (tab === 'artists') {
       const artists = await api('/artists');
@@ -722,9 +731,9 @@ const views = {
     const lookup = !admin ? '' : a.mb_status === 'not_found' ? '<span class="badge" title="No match found on MusicBrainz">Not found online</span>'
       : a.mb_status === 'ignored' ? '<span class="badge" title="Online lookup is off for this album">Using file tags</span>'
         : !a.mb_status ? '<span class="badge">Looking up…</span>' : '';
-    return `<div class="hero"><img src="${coverUrl.album(a.id)}" alt=""><div>
-        <div class="kind">${releaseKind(a)}</div><h1>${esc(a.title)}</h1>
-        <div class="meta"><a href="#/artist/${a.artist_id}"><b>${esc(a.artist)}</b></a>${a.year ? ' · ' + a.year : ''}${genre ? ' · ' + esc(genre) : ''} · ${plural(a.track_count, 'song')}, ${fmtLong(a.duration)}</div></div></div>
+    return `${hero(coverUrl.album(a.id), a.title,
+      `<p class="meta">${releaseKind(a)} by <a href="#/artist/${a.artist_id}">${esc(a.artist)}</a>${a.year ? `, ${a.year}` : ''}</p>
+       <p class="meta-sub">${plural(a.track_count, 'song')}, ${fmtLong(a.duration)}${genre ? `. ${esc(genre)}` : ''}</p>`)}
       <div class="actions">${listActions(listId).replace(/^<div class="actions">|<\/div>$/g, '')}
         ${admin ? `<button class="icon-btn" id="album-more" title="Album info options" style="font-size:22px">⋯</button>` : ''}${lookup}</div>
       ${trackList(a.tracks, { id: listId, showAlbum: false, showCover: false, numbering: 'track', discs: true })}
@@ -741,14 +750,15 @@ const views = {
     a.albums.forEach(al => (groups[discGroup(al)] ||= []).push(al));
     const order = ['Albums', 'Singles & EPs', 'Live', 'Compilations', 'More releases'];
     const years = a.begin_year ? `${a.begin_year}${a.end_year ? '–' + a.end_year : a.artist_type === 'Person' ? '' : '–present'}` : '';
-    const facts = [a.artist_type === 'Group' ? 'Band' : a.artist_type, a.area, years].filter(Boolean).join(' · ');
-    const html = `<div class="hero hero-round"><img src="${coverUrl.artist(a.id)}" alt=""><div>
-        <div class="kind">Artist</div><h1>${esc(a.name)}</h1>
-        <div class="meta">${facts ? esc(facts) + ' · ' : ''}${plural(a.albums.length, 'release')} · ${plural(a.tracks.length, 'song')}</div></div></div>
+    const kindWord = a.artist_type === 'Group' ? 'Band' : a.artist_type === 'Person' ? 'Solo artist' : a.artist_type || 'Artist';
+    const facts = `${kindWord}${a.area ? ` from ${esc(a.area)}` : ''}${years ? `, ${years}` : ''}`;
+    const html = `${hero(coverUrl.artist(a.id), a.name,
+      `<p class="meta">${facts}</p><p class="meta-sub">${plural(a.albums.length, 'release')} and ${plural(a.tracks.length, 'song')} on your shelf</p>`,
+      { round: true, vinyl: false })}
       ${listActions(listId, false)}
       ${a.tracks.length ? `<h2 class="sec">Popular</h2>${trackList(top)}` : ''}
       ${order.filter(g => groups[g]).map(g => `<h2 class="sec">${g}</h2><div class="grid">${groups[g].map(al =>
-        albumCard(al, `${al.year || ''}${al.year ? ' · ' : ''}${g === 'Albums' ? plural(al.track_count, 'song') : releaseKind(al)}`)).join('')}</div>`).join('')}
+        albumCard(al, g === 'Albums' ? plural(al.track_count, 'song') : releaseKind(al))).join('')}</div>`).join('')}
       ${a.appears_on.length ? `<h2 class="sec">Appears on</h2><div class="grid">${a.appears_on.map(al => albumCard(al)).join('')}</div>` : ''}
       ${a.bio || a.genres ? `<h2 class="sec">About</h2><div class="about">
         ${a.has_image ? `<img src="${coverUrl.artist(a.id)}" alt="">` : ''}<div>
@@ -765,14 +775,13 @@ const views = {
     const listId = registerList([]);
     gradientFromImage(`/api/covers/playlist/${p.id}`);
     const total = p.tracks.reduce((n, t) => n + (t.duration || 0), 0);
-    return `<div class="hero"><img src="/api/covers/playlist/${p.id}?v=${Date.now()}" alt=""><div>
-        <div class="kind">Playlist</div><h1>${esc(p.name)}</h1>
-        <div class="meta"><b>${esc(S.me.username)}</b> · ${plural(p.tracks.length, 'song')}${total ? ', ' + fmtLong(total) : ''}</div></div></div>
+    return `${hero(`/api/covers/playlist/${p.id}?v=${Date.now()}`, p.name,
+      `<p class="meta">Playlist by ${esc(S.me.username)}</p><p class="meta-sub">${plural(p.tracks.length, 'song')}${total ? `, ${fmtLong(total)}` : ''}</p>`)}
       <div class="actions">
         ${p.tracks.length ? `<button class="fab big" data-act="play-list" data-list="${listId}" title="Play">${ICON.play}</button>
         <button class="icon-btn big" data-act="shuffle-list" data-list="${listId}" title="Shuffle">${ICON.shuffle}</button>` : ''}
         <button class="btn small" id="pl-rename">Rename</button><button class="btn small danger" id="pl-delete">Delete</button>
-        ${p.tracks.length ? '<span class="muted" style="font-size:13px">Drag songs to reorder · right-click for more</span>' : ''}</div>
+        ${p.tracks.length ? '<span class="hint">Drag songs to reorder them. Right-click a song for more.</span>' : ''}</div>
       ${p.tracks.length ? trackList(p.tracks, { id: listId, playlistId: p.id }) :
         '<div class="empty"><h3>This playlist is empty</h3><p>Use the ⋯ menu on any song (or right-click it) and choose “Add to playlist”.</p></div>'}`;
   },
@@ -781,8 +790,8 @@ const views = {
     setGradient('#2c2470');
     const tracks = await api('/likes');
     const listId = registerList([]);
-    return `<div class="hero"><span class="liked-art" style="width:220px;height:220px;font-size:90px;border-radius:8px;flex:none">♥</span><div>
-        <div class="kind">Playlist</div><h1>Liked Songs</h1><div class="meta"><b>${esc(S.me.username)}</b> · ${plural(tracks.length, 'song')}</div></div></div>
+    return `${hero('<div class="sleeve-art liked-sleeve">♥</div>', 'Liked Songs',
+      `<p class="meta">Every song you’ve hearted</p><p class="meta-sub">${plural(tracks.length, 'song')}</p>`)}
       ${tracks.length ? listActions(listId) + trackList(tracks, { id: listId }) :
         '<div class="empty"><h3>Songs you like will appear here</h3><p>Save songs by tapping the ♡ icon.</p></div>'}`;
   },
@@ -808,10 +817,10 @@ const views = {
     gradientFromImage(coverUrl.podcast(p.id));
     const unplayed = p.episodes.filter(e => !e.completed);
     const listId = registerList(unplayed.slice().reverse().map(episodeItem));
-    return `<div class="hero"><img src="${esc(p.image_url || coverUrl.podcast(p.id))}" alt=""><div>
-        <div class="kind">Podcast</div><h1>${esc(p.title)}</h1>
-        ${p.description ? `<p class="desc">${esc(p.description)}</p>` : ''}
-        <div class="meta"><b>${esc(p.author || '')}</b> · ${plural(p.episodes.length, 'episode')}${p.last_refresh ? ' · checked ' + fmtDate(p.last_refresh) : ''}</div></div></div>
+    return `${hero(p.image_url || coverUrl.podcast(p.id), p.title,
+      `<p class="meta">Podcast${p.author ? ` by ${esc(p.author)}` : ''}</p>
+       ${p.description ? `<p class="desc">${esc(p.description)}</p>` : ''}
+       <p class="meta-sub">${plural(p.episodes.length, 'episode')}${p.last_refresh ? `. Checked for new ones ${fmtDate(p.last_refresh)}` : ''}</p>`, { vinyl: false })}
       <div class="actions">
         ${p.subscribed ? `<button class="btn" id="pod-unsub" data-id="${p.id}">Unsubscribe</button>` : `<button class="btn primary" id="pod-sub" data-url="${esc(p.feed_url)}">Subscribe</button>`}
         <button class="btn" id="pod-refresh" data-id="${p.id}">Refresh</button>
@@ -833,7 +842,7 @@ const views = {
         <div class="form-row"><label style="flex:1">Streaming quality<br><small class="muted">${S.me.transcoding ? 'Lower bitrates save data on phones and slow connections (re-encoded to MP3 on the server).' : 'Install ffmpeg on the server to enable lower-bitrate streaming.'}</small></label>
         <select id="quality" ${S.me.transcoding ? '' : 'disabled'}>${[['original', 'Original file'], ['320', 'Very high (320 kbps)'], ['192', 'High (192 kbps)'], ['128', 'Normal (128 kbps)'], ['96', 'Data saver (96 kbps)']]
         .map(([v, l]) => `<option value="${v}" ${v === q ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-        <p class="muted" style="font-size:13px;margin:0">Keyboard: Space play/pause · ←/→ seek 10s · Shift+←/→ previous/next · / search</p></div>`;
+        <p class="keys"><kbd>Space</kbd> play or pause <kbd>←</kbd><kbd>→</kbd> skip 10 seconds <kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> previous or next song <kbd>/</kbd> search</p></div>`;
     if (S.me.is_admin) {
       const [st, users] = await Promise.all([api('/admin/status'), api('/admin/users')]);
       const c = st.counts, sc = st.scan;
@@ -842,7 +851,7 @@ const views = {
           <div class="stat"><b>${c.artists.toLocaleString()}</b><span>artists</span></div><div class="stat"><b>${fmtBytes(c.bytes)}</b><span>on disk</span></div>
           <div class="stat"><b>${Math.round(c.seconds / 3600).toLocaleString()} h</b><span>of music</span></div><div class="stat"><b>${c.podcasts}</b><span>podcasts</span></div></div>
         <p class="muted" style="font-size:14px">Music folders: ${st.music_dirs.map((d, i) => `<code>${esc(d)}</code>${st.music_dirs_ok[i] ? '' : ' <span class="error">(not found)</span>'}`).join(', ')}<br>
-        ffmpeg: ${st.ffmpeg ? 'available' : 'not installed'} · Last scan: ${st.last_scan ? new Date(st.last_scan * 1000).toLocaleString() : 'never'}</p>
+        ffmpeg is ${st.ffmpeg ? 'installed' : 'not installed'}. Last scan: ${st.last_scan ? new Date(st.last_scan * 1000).toLocaleString() : 'never'}</p>
         <div id="scan-status" class="muted" style="font-size:14px;margin-bottom:10px">${scanText(sc)}</div>
         <div class="form-row"><button class="btn primary" id="scan-btn">Scan for changes</button><button class="btn" id="scan-full">Full rescan</button>
           <button class="btn" id="refresh-pods">Refresh all podcasts</button></div></div>
@@ -872,7 +881,7 @@ async function metadataPanel() {
       <div class="stat"><b>${n('pending')}</b><span>waiting</span></div><div class="stat"><b>${n('not_found') + n('error')}</b><span>not found</span></div>
       <div class="stat"><b>${n('ignored')}</b><span>using file tags</span></div><div class="stat"><b>${m.artists_with_photos}</b><span>artist photos</span></div></div>
     <p class="muted" style="font-size:14px">${st.running ? `<b style="color:var(--text)">${esc(st.phase)}…</b> ${esc(st.current)} <br>${st.processed} done this run (MusicBrainz allows about 1 request per second, so a big library takes a while the first time).`
-      : st.finished ? `Last run: ${new Date(st.finished * 1000).toLocaleString()} · ${st.processed ? `${st.matched} matched, ${st.not_found} not found` : 'nothing new to look up'}.` : total ? 'Runs automatically after each library scan.' : ''}
+      : st.finished ? `Last run: ${new Date(st.finished * 1000).toLocaleString()}: ${st.processed ? `${st.matched} matched, ${st.not_found} not found` : 'nothing new to look up'}.` : total ? 'Runs automatically after each library scan.' : ''}
       ${st.last_error ? `<br><span class="error">${esc(st.last_error)}</span>` : ''}
       <br>Song recognition for untagged files (AcoustID): ${m.acoustid ? 'on' : m.acoustid_key_set ? 'key set, but <code>fpcalc</code> is missing' : 'off — set ACOUSTID_API_KEY to enable'}.</p>
     <div class="form-row"><button class="btn primary" id="md-run" ${m.enabled ? '' : 'disabled'}>Look up new music now</button>
@@ -976,7 +985,7 @@ function fixMatchModal(a) {
       out.innerHTML = res.length ? res.map(r => `<button data-rel="${esc(r.id)}">
           <img src="https://coverartarchive.org/release/${esc(r.id)}/front-250" alt="" onerror="this.src='/static/fallback.svg'">
           <span style="min-width:0"><b>${esc(r.title)}</b> <span class="muted">· ${esc(r.artist)}</span><br>
-          <small class="muted">${[r.date, r.country, r.type, r.format, r.track_count ? plural(r.track_count, 'track') : '', r.status].filter(Boolean).map(esc).join(' · ')}</small></span></button>`).join('')
+          <small class="muted">${[r.date, r.country, r.type, r.format, r.track_count ? plural(r.track_count, 'track') : '', r.status].filter(Boolean).map(esc).join(', ')}</small></span></button>`).join('')
         : '<p class="muted">No releases found. Try a shorter title.</p>';
     } catch (e) { out.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
   };
@@ -1072,7 +1081,6 @@ async function route() {
   const name = parts[0] || 'home';
   const view = views[name] || views.home;
   const seq = ++routeSeq;
-  $('#search-wrap').classList.toggle('hidden', name !== 'search');
   highlightNav(name);
   hideMenu();
   S.lists = {};
@@ -1094,7 +1102,7 @@ function highlightNav(name) {
   $$('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === name));
   const plId = name === 'playlist' ? location.hash.split('/')[2] : null;
   $$('#side-playlists .side-item').forEach(a => a.classList.toggle('active', a.dataset.pl === plId));
-  $('.side-item.liked').classList.toggle('active', name === 'liked');
+  $('.side-item.liked')?.classList.toggle('active', name === 'liked');
 }
 window.addEventListener('hashchange', route);
 $('#search-input').addEventListener('input', debounce(e => {
@@ -1102,7 +1110,8 @@ $('#search-input').addEventListener('input', debounce(e => {
   history.replaceState(null, '', '#/search' + (q ? '?q=' + encodeURIComponent(q) : ''));
   route();
 }, 250));
-$('#main').addEventListener('scroll', () => $('#topbar').classList.toggle('scrolled', $('#main').scrollTop > 10));
+$('#main').addEventListener('scroll', () => $('#rail').classList.toggle('scrolled', $('#main').scrollTop > 4));
+$('#search-input').addEventListener('focus', () => { if (!location.hash.startsWith('#/search')) location.hash = '#/search'; });
 
 // ------------------------------------------------------------------ auth / boot
 let loginMode = 'login';

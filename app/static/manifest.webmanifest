@@ -4,7 +4,7 @@
   "description": "Your self-hosted music and podcasts",
   "start_url": "/#/home",
   "display": "standalone",
-  "background_color": "#0b0d10",
-  "theme_color": "#0b0d10",
+  "background_color": "#1C1712",
+  "theme_color": "#1C1712",
   "icons": [{ "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
 }
