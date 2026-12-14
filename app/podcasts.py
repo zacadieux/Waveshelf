@@ -199,6 +199,10 @@ def refresh_all() -> None:
                 log.warning("Refresh failed for podcast %s: %s", pid, exc)
         with db.session() as conn:
             db.set_meta(conn, "last_podcast_refresh", int(time.time()))
+        try:
+            cleanup_downloads()
+        except Exception:
+            log.exception("Cleaning up podcast downloads failed")
     finally:
         _refresh_lock.release()
 
@@ -252,3 +256,28 @@ def delete_download(conn, episode_id: int) -> None:
     if row and row["local_path"] and os.path.exists(row["local_path"]):
         os.remove(row["local_path"])
     conn.execute("UPDATE episodes SET local_path=NULL, download_status=NULL WHERE id=?", (episode_id,))
+
+
+def cleanup_downloads() -> int:
+    """Delete downloaded episodes nobody needs any more: finished by everyone subscribed to the show
+    at least PODCAST_KEEP_DAYS ago, or from shows nobody subscribes to now. Returns how many were removed."""
+    if config.PODCAST_KEEP_DAYS <= 0:
+        return 0
+    cutoff = int(time.time()) - int(config.PODCAST_KEEP_DAYS * 86400)
+    with db.session() as conn:
+        ids = [r["id"] for r in conn.execute(
+            """SELECT e.id FROM episodes e
+               WHERE e.local_path IS NOT NULL AND (
+                 NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.podcast_id = e.podcast_id)
+                 OR (NOT EXISTS (SELECT 1 FROM subscriptions s
+                                 LEFT JOIN episode_progress ep ON ep.episode_id = e.id AND ep.user_id = s.user_id
+                                 WHERE s.podcast_id = e.podcast_id AND (ep.completed IS NULL OR ep.completed = 0))
+                     AND (SELECT MAX(updated) FROM episode_progress WHERE episode_id = e.id) < ?))""", (cutoff,))]
+        for eid in ids:
+            try:
+                delete_download(conn, eid)
+            except OSError as exc:
+                log.warning("Couldn't delete download of episode %s: %s", eid, exc)
+    if ids:
+        log.info("Removed %d finished podcast downloads", len(ids))
+    return len(ids)

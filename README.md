@@ -6,7 +6,7 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 
 **Music**
 - Scans your folders (MP3, FLAC, M4A/AAC, OGG, Opus, WAV, WMA, AIFF and more) and reads tags and embedded or folder artwork (`cover.jpg`, `folder.jpg`, …)
-- Browse by album, artist or song, with search across everything
+- Browse by album, artist or song. Search matches words in any order across song, artist and album, and ignores accents and punctuation ("beatles abbey road", "beyonce" and "acdc" all work)
 - Liked Songs, playlists (drag to reorder), queue, shuffle, repeat, and "start radio from this song"
 - Home page with recently played, your top songs this month, recently added, and random albums to rediscover
 - Compilations without an "album artist" tag are grouped under **Various Artists** automatically
@@ -29,12 +29,16 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - Feeds are refreshed automatically, and new episodes appear on Home
 - Remembers where you stopped each episode, has a "Continue listening" row and played/unplayed marks
 - Playback speed control (0.75×–2×)
-- Episodes can be downloaded to the server so they keep working if the feed removes them
+- Episodes can be downloaded to the server so they keep working if the feed removes them. A downloaded episode is deleted a week after everyone subscribed has finished it (`PODCAST_KEEP_DAYS`)
 
 **Player**
 - Lock-screen and headphone controls (Media Session API), keyboard shortcuts, and a queue that is remembered between visits
 - Works on phones; use "Add to Home Screen" to install it like an app
 - Multiple users, each with their own likes, playlists, history and podcast subscriptions. The first account is the admin.
+
+**Safety**
+- The database (accounts, playlists, likes, history, podcast progress) is backed up every day to `<data>/backups`, and the newest 7 copies are kept. Admins can back up now or download a copy in **Settings → Backups**
+- Repeated wrong passwords are blocked: 10 failed sign-ins from one address (or 25 for one username) within 15 minutes means a 15-minute wait
 
 ## Quick start (Docker)
 
@@ -106,6 +110,9 @@ All configuration is done with environment variables.
 | `SCAN_ON_START` | `true` | Scan the library when the server starts |
 | `SCAN_INTERVAL_MIN` | `60` | Re-scan every N minutes (`0` = off) |
 | `PODCAST_REFRESH_HOURS` | `2` | Check feeds every N hours (`0` = off) |
+| `PODCAST_KEEP_DAYS` | `7` | Delete a downloaded episode this many days after everyone subscribed has finished it (`0` = keep forever) |
+| `BACKUP_DAYS` | `1` | Back up the database every N days (`0` = off) |
+| `BACKUP_KEEP` | `7` | How many backups to keep |
 | `ALLOW_SIGNUP` | `false` | Let people create accounts from the login page |
 | `COOKIE_SECURE` | `false` | Set to `true` when served over HTTPS |
 | `SESSION_DAYS` | `90` | How long a login lasts |

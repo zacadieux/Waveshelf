@@ -197,8 +197,68 @@ def sort_key_text(text: str) -> str:
     return f"{m.group(2)}, {m.group(1)}" if m else text
 
 
+# ------------------------------------------------------------------ search
+import functools
+import unicodedata
+
+_PUNCT = re.compile(r"[^0-9a-z]+")
+_N_AND = re.compile(r"(?<=[a-z0-9] )n(?= [a-z0-9])")
+
+
+@functools.lru_cache(maxsize=50_000)
+def fold(text: str | None) -> str:
+    """'Beyoncé – Halo (Remix)' -> 'beyonce halo remix': lower case, no accents, no punctuation."""
+    if not text:
+        return ""
+    text = unicodedata.normalize("NFKD", text.replace("&", " and ").replace("$", "s"))
+    text = text.encode("ascii", "ignore").decode().lower()
+    text = _PUNCT.sub(" ", text).strip()
+    return _N_AND.sub("and", text)  # "Guns N' Roses" = "guns and roses"
+
+
+@functools.lru_cache(maxsize=256)
+def _terms(query: str) -> tuple[str, tuple[str, ...]]:
+    q = fold(query)
+    return q, tuple(t for t in q.split() if t)
+
+
+def search_score(query, name, *others) -> int:
+    """0 if this row doesn't match. Every word of the query must appear somewhere (name, artist,
+    album…), in any order, ignoring accents/punctuation ("acdc" finds "AC/DC"). Higher = better."""
+    q, terms = _terms(query or "")
+    if not terms:
+        return 0
+    fname = fold(name)
+    hay = " ".join([fname] + [fold(o) for o in others if o])
+    squashed = hay.replace(" ", "")
+    for term in terms:
+        if term not in hay and term not in squashed:
+            return 0
+    score = 1
+    if fname == q or fname.replace(" ", "") == q.replace(" ", ""):
+        score += 100
+    elif fname.startswith(q):
+        score += 60
+    elif q in fname:
+        score += 30
+    if all(term in fname for term in terms):
+        score += 15
+    words = fname.split()
+    score += sum(3 for term in terms if term in words)  # whole words beat partial ones
+    for other in others[:1]:  # first "other" is the artist
+        if other and fold(other) == q:
+            score += 50
+    return score
+
+
+def _prepare(conn):
+    conn.create_function("ws_score", -1, search_score, deterministic=True)
+    return conn
+
+
 def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(config.DB_PATH, timeout=30, check_same_thread=False)
+    _prepare(conn)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=30000")

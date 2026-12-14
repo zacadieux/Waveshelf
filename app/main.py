@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import auth, config, db, images, metadata, podcast_sources, podcasts, scanner
+from . import auth, backup, config, db, images, metadata, podcast_sources, podcasts, scanner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -42,8 +42,19 @@ async def background_loop():
                 threading.Thread(target=podcasts.refresh_all, daemon=True).start()
             if int(now) % 86400 < 60:
                 auth.prune_sessions()
+            with db.session() as conn:
+                backup_due = backup.due(conn)
+            if backup_due:
+                threading.Thread(target=_safe_backup, daemon=True).start()
         except Exception:
             log.exception("Background loop error")
+
+
+def _safe_backup():
+    try:
+        backup.make()
+    except Exception:
+        log.exception("Database backup failed")
 
 
 @asynccontextmanager
@@ -224,12 +235,21 @@ def signup(c: Credentials):
 
 
 @app.post("/api/login")
-def login(c: Credentials):
+def login(c: Credentials, request: Request):
+    ip = request.client.host if request.client else "?"
+    name = c.username.strip()
+    wait = auth.login_wait(ip, name)
+    if wait:
+        minutes = max(1, round(wait / 60))
+        raise HTTPException(429, f"Too many wrong passwords. Try again in {minutes} minute{'s' if minutes != 1 else ''}.",
+                            headers={"Retry-After": str(wait)})
     with db.session() as conn:
-        row = conn.execute("SELECT id, pw_hash FROM users WHERE username=?", (c.username.strip(),)).fetchone()
+        row = conn.execute("SELECT id, pw_hash FROM users WHERE username=? COLLATE NOCASE", (name,)).fetchone()
         if not row or not auth.verify_password(c.password, row["pw_hash"]):
+            auth.login_failed(ip, name)
             time.sleep(0.5)
             raise HTTPException(401, "Wrong username or password")
+        auth.login_succeeded(ip)
         return _login_response(conn, row["id"])
 
 
@@ -384,24 +404,34 @@ def radio(seed_track: int | None = None, genre: str | None = None, limit: int = 
 
 @app.get("/api/search")
 def search(q: str, user=Depends(current_user)):
-    q = q.strip()
-    if not q:
+    q = q.strip()[:200]
+    if not db.fold(q):
         return {"tracks": [], "albums": [], "artists": [], "playlists": [], "podcasts": [], "episodes": []}
-    like = f"%{q}%"
     uid = user["id"]
     with db.session() as conn:
-        tracks_ = rows(conn.execute(TRACK_SQL + " WHERE t.title LIKE ? OR a.name LIKE ? OR al.title LIKE ? "
-                                    "ORDER BY (t.title LIKE ?) DESC, t.title LIMIT 50", (uid, like, like, like, q + "%")))
-        albums_ = rows(conn.execute(ALBUM_SQL + " WHERE al.title LIKE ? OR a.name LIKE ? GROUP BY al.id "
-                                    "ORDER BY (al.title LIKE ?) DESC LIMIT 24", (like, like, q + "%")))
-        artists_ = rows(conn.execute("SELECT a.id, a.name, MIN(al.id) AS cover_album FROM artists a "
-                                     "JOIN albums al ON al.artist_id=a.id WHERE a.name LIKE ? GROUP BY a.id LIMIT 24", (like,)))
-        playlists_ = rows(conn.execute("SELECT id, name FROM playlists WHERE user_id=? AND name LIKE ? LIMIT 12", (uid, like)))
+        # ws_score: every word must appear (any order, accents/punctuation ignored); best matches first.
+        tracks_ = rows(conn.execute(
+            "SELECT * FROM (" + TRACK_SQL.replace("SELECT t.id,", "SELECT ws_score(?, t.title, COALESCE(t.artist_credit, a.name), al.title, aa.name) AS score, t.id,", 1)
+            + ") WHERE score > 0 ORDER BY score DESC, title LIMIT 50", (q, uid)))
+        albums_ = rows(conn.execute(
+            "SELECT * FROM (" + ALBUM_SQL.replace("SELECT al.id,", "SELECT ws_score(?, al.title, a.name) AS score, al.id,", 1)
+            + " GROUP BY al.id) WHERE score > 0 ORDER BY score DESC, year DESC LIMIT 24", (q,)))
+        artists_ = rows(conn.execute(
+            "SELECT a.id, a.name, MIN(al.id) AS cover_album, ws_score(?, a.name) AS score FROM artists a "
+            "JOIN albums al ON al.artist_id=a.id WHERE ws_score(?, a.name) > 0 GROUP BY a.id ORDER BY score DESC LIMIT 24",
+            (q, q)))
+        playlists_ = rows(conn.execute("SELECT id, name FROM playlists WHERE user_id=? AND ws_score(?, name) > 0 "
+                                       "ORDER BY ws_score(?, name) DESC LIMIT 12", (uid, q, q)))
         pods = rows(conn.execute("SELECT p.id, p.title, p.author, p.image_url FROM podcasts p JOIN subscriptions s "
-                                 "ON s.podcast_id=p.id AND s.user_id=? WHERE p.title LIKE ? OR p.author LIKE ? LIMIT 12",
-                                 (uid, like, like)))
-        eps = rows(conn.execute(EPISODE_SQL + " WHERE e.podcast_id IN (SELECT podcast_id FROM subscriptions WHERE user_id=?) "
-                                "AND e.title LIKE ? ORDER BY e.pub_date DESC LIMIT 20", (uid, uid, like)))
+                                 "ON s.podcast_id=p.id AND s.user_id=? WHERE ws_score(?, p.title, p.author) > 0 "
+                                 "ORDER BY ws_score(?, p.title, p.author) DESC LIMIT 12", (uid, q, q)))
+        eps = rows(conn.execute(
+            "SELECT * FROM (" + EPISODE_SQL.replace("SELECT e.id,", "SELECT ws_score(?, e.title, p.title) AS score, e.id,", 1)
+            + " WHERE e.podcast_id IN (SELECT podcast_id FROM subscriptions WHERE user_id=?)) WHERE score > 0 "
+            "ORDER BY score DESC, pub_date DESC LIMIT 20", (q, uid, uid)))
+    for group in (tracks_, albums_, artists_, eps):
+        for r in group:
+            r.pop("score", None)
     return {"tracks": tracks_, "albums": albums_, "artists": artists_, "playlists": playlists_,
             "podcasts": pods, "episodes": eps}
 
@@ -922,6 +952,28 @@ def admin_scan(body: ScanIn, user=Depends(admin_user)):
         return {"ok": False, "detail": "A scan is already running"}
     threading.Thread(target=scanner.scan, kwargs={"full": body.full}, daemon=True).start()
     return {"ok": True}
+
+
+@app.get("/api/admin/backups")
+def list_backups(user=Depends(admin_user)):
+    return {"backups": backup.listing(), "every_days": config.BACKUP_DAYS, "keep": config.BACKUP_KEEP,
+            "folder": backup.DIR}
+
+
+@app.post("/api/admin/backups")
+async def backup_now(user=Depends(admin_user)):
+    try:
+        return await asyncio.to_thread(backup.make)
+    except Exception as exc:
+        raise HTTPException(500, f"Backup failed: {exc}")
+
+
+@app.get("/api/admin/backups/{name}")
+def download_backup(name: str, user=Depends(admin_user)):
+    path = backup.path_of(name)
+    if not path:
+        raise HTTPException(404, "No backup with that name")
+    return FileResponse(path, media_type="application/vnd.sqlite3", filename=name)
 
 
 @app.get("/api/admin/users")

@@ -1053,6 +1053,7 @@ const views = {
           <label><input type="checkbox" name="is_admin"> Admin</label><button class="btn">Add user</button></form></div>`;
       if (sc.running) pollScan();
       html += `<div class="panel"><h3>Online music info</h3><div id="md-panel">${await metadataPanel()}</div></div>`;
+      html += `<div class="panel"><h3>Backups</h3><div id="backup-panel">${await backupPanel()}</div></div>`;
     }
     return html;
   },
@@ -1078,6 +1079,27 @@ async function metadataPanel() {
       <br>Song recognition for untagged files (AcoustID): ${m.acoustid ? 'on' : m.acoustid_key_set ? 'key set, but <code>fpcalc</code> is missing' : 'off — set ACOUSTID_API_KEY to enable'}.</p>
     <div class="form-row"><button class="btn primary" id="md-run" ${m.enabled ? '' : 'disabled'}>Look up new music now</button>
       <button class="btn" id="md-retry" ${m.enabled ? '' : 'disabled'}>Retry everything not found</button></div>`;
+}
+async function backupPanel() {
+  const b = await api('/admin/backups');
+  const every = !b.every_days ? 'Automatic backups are off (BACKUP_DAYS=0).'
+    : `Accounts, playlists, likes, play history and podcast progress are copied ${b.every_days === 1 ? 'every day' : `every ${b.every_days} days`}; the newest ${b.keep} are kept in <code>${esc(b.folder)}</code>.`;
+  const rows = b.backups.map(x => `<div class="user-row"><span>${new Date(x.created * 1000).toLocaleString()} <span class="muted">${fmtBytes(x.size)}</span></span>
+    <a class="btn small" href="/api/admin/backups/${encodeURIComponent(x.name)}" download>Download</a></div>`).join('');
+  return `<p class="muted" style="font-size:14px;margin-top:-6px">${every} Your music files aren't included; they stay where they are.</p>
+    ${rows || '<p class="muted">No backups yet.</p>'}
+    <div class="form-row" style="margin-top:14px"><button class="btn" id="backup-now">Back up now</button></div>
+    <p class="muted" style="font-size:13px">To restore: stop Waveshelf, replace <code>waveshelf.db</code> in the data folder with a downloaded backup (renamed to <code>waveshelf.db</code>), and start it again.</p>`;
+}
+function wireBackupPanel() {
+  const btn = $('#backup-now');
+  if (!btn) return;
+  btn.onclick = async () => {
+    btn.disabled = true; btn.textContent = 'Backing up…';
+    try { await api('/admin/backups', { method: 'POST' }); toast('Backup saved'); }
+    catch (e) { toast(e.message, true); }
+    $('#backup-panel').innerHTML = await backupPanel(); wireBackupPanel();
+  };
 }
 function wireMetadataPanel() {
   const go = retry => async () => { await api('/admin/metadata/run', { method: 'POST', body: { retry_failed: retry } }); toast('Lookup started'); setTimeout(async () => { $('#md-panel').innerHTML = await metadataPanel(); wireMetadataPanel(); }, 800); };
@@ -1291,6 +1313,7 @@ function wireSettings() {
   };
   if (!S.me.is_admin) return;
   wireMetadataPanel();
+  wireBackupPanel();
   const scan = async full => { const r = await api('/admin/scan', { method: 'POST', body: { full } }); toast(r.ok ? 'Scan started' : r.detail); pollScan(); };
   $('#scan-btn').onclick = () => scan(false);
   $('#scan-full').onclick = () => scan(true);

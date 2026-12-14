@@ -80,3 +80,51 @@ def user_from_request(request: Request):
 def prune_sessions():
     with db.session() as conn:
         conn.execute("DELETE FROM sessions WHERE created < ?", (int(time.time()) - config.SESSION_DAYS * 86400,))
+
+
+# ------------------------------------------------------------------ password-guessing protection
+# Failed sign-ins are counted per address and per username. Too many in a short time and that address
+# (or that username, when someone tries it from many addresses) has to wait before trying again.
+import threading as _threading
+
+WINDOW = 15 * 60          # count failures over this many seconds
+MAX_PER_IP = 10
+MAX_PER_USER = 25         # higher, so one person mistyping can't lock the account for everyone else
+_fails: dict[str, list[float]] = {}
+_fails_lock = _threading.Lock()
+
+
+def _recent(key: str, now: float) -> list[float]:
+    times = [t for t in _fails.get(key, []) if now - t < WINDOW]
+    if times:
+        _fails[key] = times
+    else:
+        _fails.pop(key, None)
+    return times
+
+
+def login_wait(ip: str, username: str) -> int:
+    """Seconds this address/username must wait before another sign-in attempt (0 = go ahead)."""
+    now = time.time()
+    with _fails_lock:
+        wait = 0
+        for key, limit in ((f"ip:{ip}", MAX_PER_IP), (f"user:{username.lower()}", MAX_PER_USER)):
+            times = _recent(key, now)
+            if len(times) >= limit:
+                wait = max(wait, int(times[-limit] + WINDOW - now) + 1)
+        return wait
+
+
+def login_failed(ip: str, username: str):
+    now = time.time()
+    with _fails_lock:
+        for key in (f"ip:{ip}", f"user:{username.lower()}"):
+            _fails.setdefault(key, []).append(now)
+        if len(_fails) > 5000:  # someone spraying many addresses: drop the oldest entries
+            for key in sorted(_fails, key=lambda k: _fails[k][-1])[:2500]:
+                _fails.pop(key, None)
+
+
+def login_succeeded(ip: str):
+    with _fails_lock:
+        _fails.pop(f"ip:{ip}", None)
