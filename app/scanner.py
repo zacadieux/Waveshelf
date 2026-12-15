@@ -286,6 +286,7 @@ def _process_dir(conn, directory, files, existing, caches, full, root=None):
                 if retagged or old["album_id"] != album_id:
                     conn.execute("UPDATE albums SET mb_status=NULL WHERE id=? AND COALESCE(mb_status,'') "
                                  "NOT IN ('ignored','manual')", (album_id,))
+            conn.execute("DELETE FROM lyrics WHERE track_id=?", (ex["id"],))  # may have new lyrics tags
             # the file changed: take loudness from its tags again, or measure it again
             conn.execute("UPDATE tracks SET lufs=?, loud_status=? WHERE id=?",
                          (m["lufs"], "tag" if m["lufs"] is not None else None, ex["id"]))

@@ -53,6 +53,8 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - Setting: `FLAG_FILE` (where the list is written)
 
 **Player**
+- **Lyrics** (microphone button): timed lyrics scroll along with the song with the current line highlighted, and clicking a line jumps there. They come from a `.lrc` file next to the song, lyrics stored in the file, or [LRCLIB](https://lrclib.net) (looked up only when you open them, paced, matched on the song's length, and saved). `LYRICS_ONLINE=false` keeps it to your own files
+- **Listening stats** (Library → Your stats): minutes listened, plays, top artists, songs, albums and genres, and when you listen by hour and weekday, for the last 4 weeks, the past year or all time
 - **Sleep timer** (moon button): stop after 15, 30, 45 or 60 minutes, or at the end of the current song or episode, fading out gently. In the Android app it runs natively, so it works with the screen off
 - **Volume leveling**: songs that are much louder than the rest are turned down (never boosted, so nothing distorts). Loudness comes from ReplayGain/R128 tags, or is measured in the background with ffmpeg at the lowest CPU priority. Switch it off per device in **Settings → Playback**; `LEVEL_VOLUME=false` stops the measuring
 - Lock-screen and headphone controls (Media Session API), keyboard shortcuts, and a queue that is remembered between visits
@@ -141,6 +143,7 @@ All configuration is done with environment variables.
 | `NEW_RELEASE_DAYS` | `120` | Show releases from the last N days |
 | `LOOKUP_PACE` | `normal` | How fast to query online sources: `gentle` (half speed, half the hourly caps), `normal`, or `fast` |
 | `LEVEL_VOLUME` | `true` | Measure song loudness (from tags, else ffmpeg in the background) for volume leveling |
+| `LYRICS_ONLINE` | `true` | Look up lyrics on LRCLIB when a song has no `.lrc` file or lyrics tag |
 | `HIDE_DUPLICATES` | `true` | Hide extra copies of the same song (files are never deleted) |
 | `FLAG_FILE` | `/data/flagged-songs.txt` | Text file listing songs flagged for fixing |
 | `BACKUP_DAYS` | `1` | Back up the database every N days (`0` = off) |

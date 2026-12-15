@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import auth, backup, config, db, dedupe, flags, images, loudness, releases, metadata, podcast_sources, podcasts, scanner
+from . import auth, backup, config, db, dedupe, flags, images, loudness, lyrics, releases, metadata, podcast_sources, podcasts, scanner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -1066,6 +1066,65 @@ def metadata_status(user=Depends(admin_user)):
 class FlagIn(BaseModel):
     reason: str
     note: str | None = None
+
+
+# ------------------------------------------------------------------ listening stats
+@app.get("/api/stats")
+def listening_stats(days: int = 28, tz: int = 0, user=Depends(current_user)):
+    """Your listening over the last `days` days (0 = all time). tz = the browser's UTC offset in minutes
+    (JavaScript's getTimezoneOffset), so hours and weekdays are your local ones."""
+    uid = user["id"]
+    since = int(time.time()) - days * 86400 if days > 0 else 0
+    shift = -int(tz) * 60  # seconds to add to UTC to get local time
+    with db.session() as conn:
+        base = "FROM plays p JOIN tracks t ON t.id = p.track_id WHERE p.user_id=? AND p.played_at>=?"
+        totals = conn.execute(f"SELECT COUNT(*), COALESCE(SUM(t.duration), 0), COUNT(DISTINCT p.track_id), "
+                              f"COUNT(DISTINCT t.artist_id), MIN(p.played_at), COUNT(DISTINCT date(p.played_at + ?, 'unixepoch')) "
+                              f"{base}", (shift, uid, since)).fetchone()
+        top_tracks = rows(conn.execute(
+            TRACK_SQL + " JOIN (SELECT track_id, COUNT(*) n FROM plays WHERE user_id=? AND played_at>=? GROUP BY track_id "
+            "ORDER BY n DESC LIMIT 10) p ON p.track_id = t.id ORDER BY p.n DESC", (uid, uid, since)))
+        counts = dict(conn.execute("SELECT track_id, COUNT(*) FROM plays WHERE user_id=? AND played_at>=? GROUP BY track_id "
+                                   "ORDER BY 2 DESC LIMIT 10", (uid, since)).fetchall())
+        for t in top_tracks:
+            t["plays"] = counts.get(t["id"], 0)
+        top_artists = rows(conn.execute(
+            f"""SELECT a.id, a.name, COUNT(*) AS plays, COALESCE(SUM(t.duration), 0) AS seconds
+                {base.replace("JOIN tracks t ON t.id = p.track_id", "JOIN tracks t ON t.id = p.track_id JOIN artists a ON a.id = t.artist_id")}
+                AND a.name NOT IN ('Unknown Artist', 'Various Artists')
+                GROUP BY a.id ORDER BY plays DESC LIMIT 10""", (uid, since)))
+        top_albums = rows(conn.execute(
+            """SELECT al.id, al.title, al.year, a.name AS artist, COUNT(*) AS plays
+                FROM plays p JOIN tracks t ON t.id = p.track_id JOIN albums al ON al.id = t.album_id
+                JOIN artists a ON a.id = al.artist_id WHERE p.user_id=? AND p.played_at>=?
+                GROUP BY al.id ORDER BY plays DESC LIMIT 10""", (uid, since)))
+        hours = [0] * 24
+        for h, n in conn.execute(f"SELECT ((p.played_at + ?) % 86400) / 3600, COUNT(*) {base} GROUP BY 1", (shift, uid, since)):
+            hours[int(h) % 24] = n
+        weekdays = [0] * 7  # Sunday first
+        for d, n in conn.execute(f"SELECT CAST(strftime('%w', p.played_at + ?, 'unixepoch') AS INTEGER), COUNT(*) {base} GROUP BY 1",
+                                 (shift, uid, since)):
+            weekdays[int(d)] = n
+        genres = rows(conn.execute(
+            """SELECT COALESCE(NULLIF(t.genre, ''), al.genre) AS genre, COUNT(*) AS plays
+                FROM plays p JOIN tracks t ON t.id = p.track_id JOIN albums al ON al.id = t.album_id
+                WHERE p.user_id=? AND p.played_at>=? AND COALESCE(NULLIF(t.genre, ''), al.genre) IS NOT NULL
+                GROUP BY 1 ORDER BY plays DESC LIMIT 6""", (uid, since)))
+        episodes = conn.execute("SELECT COUNT(*), COALESCE(SUM(e.duration), 0) FROM episode_progress ep JOIN episodes e "
+                                "ON e.id = ep.episode_id WHERE ep.user_id=? AND ep.completed=1 AND ep.updated>=?",
+                                (uid, since)).fetchone()
+    return {"days": days, "plays": totals[0], "seconds": totals[1], "songs": totals[2], "artists": totals[3],
+            "first_play": totals[4], "active_days": totals[5], "top_tracks": top_tracks, "top_artists": top_artists,
+            "top_albums": top_albums, "hours": hours, "weekdays": weekdays, "genres": genres,
+            "episodes_finished": episodes[0], "episode_seconds": episodes[1]}
+
+
+@app.get("/api/tracks/{track_id}/lyrics")
+async def track_lyrics(track_id: int, user=Depends(current_user)):
+    try:
+        return await asyncio.to_thread(lyrics.get, track_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
 
 
 @app.get("/api/flags/reasons")

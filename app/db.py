@@ -363,8 +363,9 @@ def init() -> None:
             "track_id" not in conn.execute("SELECT sql FROM sqlite_master WHERE name='idx_plays_user'").fetchone()[0]:
         conn.execute("DROP INDEX idx_plays_user")
     conn.executescript(INDEXES)
-    from . import dedupe, flags, releases  # (imported here: they import this module)
+    from . import dedupe, flags, lyrics, releases  # (imported here: they import this module)
     dedupe.init(conn)
+    lyrics.init(conn)
     releases.init(conn)
     flags.init(conn)
     conn.execute("PRAGMA optimize")

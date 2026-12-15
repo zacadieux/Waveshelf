@@ -29,6 +29,7 @@ LIMITS = {
     "wikimedia.org": (0.5, 3000, "Wikimedia"),
     "api.acoustid.org": (0.34, 1500, "AcoustID"),            # allows 3 per second
     "api.podcastindex.org": (0.5, 1500, "Podcast Index"),
+    "lrclib.net": (1.0, 900, "LRCLIB lyrics"),               # allows ~90 a minute for identified apps
 }
 DEFAULT = (0.25, 3600, None)
 DOWNLOAD = (5.0, 60)  # podcast episode downloads, per host: one every 5 s at most, 60 an hour

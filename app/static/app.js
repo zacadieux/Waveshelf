@@ -407,6 +407,7 @@ function updateProgress() {
   $('#t-dur').textContent = fmt(d);
   if (!seeking) { seekEl.value = d ? Math.round(t / d * 1000) : 0; setRangeFill(seekEl); }
   if (!sheet.classList.contains('hidden')) {
+    syncLyrics();
     $('#sh-cur').textContent = fmt(t); $('#sh-dur').textContent = fmt(d);
     if (!shSeeking) { shSeek.value = seekEl.value; setRangeFill(shSeek); }
   }
@@ -453,6 +454,7 @@ function openSheet() {
   if (!cur() || !sheet.classList.contains('hidden')) return;
   sheet.classList.remove('hidden');
   history.pushState({ sheet: 1 }, '');
+  if (S.settings.lyrics) { sheet.classList.add('lyrics'); $('#sh-lyrics-btn').classList.add('on'); }
   renderSheet();
 }
 function closeSheet(fromHistory = false) {
@@ -470,6 +472,80 @@ function syncSheet() {
     if (b.id === 'sh-rate') { b.textContent = src.textContent; b.classList.toggle('hidden', src.classList.contains('hidden')); }
   }
 }
+// ------------------------------------------------------------------ lyrics
+const LY = { id: null, lines: null, idx: -1, userScroll: 0 };
+function parseLrc(text) {
+  const out = [];
+  for (const raw of (text || '').split(/\r?\n/)) {
+    const stamps = [...raw.matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
+    if (!stamps.length) continue;
+    const words = raw.replace(/\[[^\]]*\]/g, '').trim();
+    for (const m of stamps) out.push({ t: +m[1] * 60 + +m[2] + (m[3] ? +('0.' + m[3].padStart(2, '0')) : 0), text: words });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+function lyricsOpen() { return sheet.classList.contains('lyrics'); }
+function toggleLyrics(on = !lyricsOpen()) {
+  sheet.classList.toggle('lyrics', on);
+  $('#sh-lyrics-btn').classList.toggle('on', on);
+  S.settings.lyrics = on; store.set('settings', S.settings);
+  if (on) loadLyrics(cur(), true);
+}
+async function loadLyrics(it, force = false) {
+  const box = $('#sh-lyrics');
+  if (!lyricsOpen()) return;
+  if (!it || it.type !== 'track') { LY.id = null; LY.lines = null; box.innerHTML = '<p class="ly-note">Lyrics are shown for songs.</p>'; return; }
+  if (LY.id === it.id && !force) return;
+  if (LY.id === it.id && LY.lines !== undefined && box.children.length && !box.querySelector('.ly-retry')) return;
+  LY.id = it.id; LY.lines = null; LY.idx = -1;
+  box.innerHTML = '<p class="ly-note">Looking for lyrics…</p>';
+  let r;
+  try { r = await api(`/tracks/${it.id}/lyrics`); } catch (e) { r = { status: 'error', message: e.message }; }
+  if (cur()?.id !== it.id || !lyricsOpen()) return;
+  if (r.status === 'busy' || r.status === 'error') {
+    LY.id = null;
+    box.innerHTML = `<p class="ly-note">${esc(r.status === 'busy' ? 'The lyrics service is busy right now.' : r.message || "Couldn't load lyrics.")}</p>
+      <p class="ly-note"><button class="btn small ly-retry">Try again</button></p>`;
+    box.querySelector('.ly-retry').onclick = () => loadLyrics(cur(), true);
+    return;
+  }
+  const credit = r.source === 'lrclib' ? '<p class="ly-credit">Lyrics from LRCLIB</p>' : '';
+  if (r.synced) {
+    LY.lines = parseLrc(r.synced);
+    box.innerHTML = '<div class="ly-pad"></div>' + LY.lines.map((l, i) => `<p class="ly-line${l.text ? '' : ' gap'}" data-i="${i}">${esc(l.text) || '♪'}</p>`).join('') + credit + '<div class="ly-pad"></div>';
+    box.scrollTop = 0;
+    syncLyrics(true);
+  } else if (r.plain) {
+    box.innerHTML = `<div class="ly-plain">${esc(r.plain).replace(/\n/g, '<br>')}</div><p class="ly-note">These lyrics aren't timed to the song.</p>${credit}`;
+  } else if (r.instrumental) {
+    box.innerHTML = '<p class="ly-note big">♪ Instrumental</p>';
+  } else {
+    box.innerHTML = `<p class="ly-note">No lyrics found for this song.</p>
+      <p class="ly-note small">Put a <code>.lrc</code> file with the same name next to the song file to add your own.</p>`;
+  }
+}
+function syncLyrics(jump = false) {
+  if (!LY.lines || !lyricsOpen() || LY.id !== cur()?.id) return;
+  const t = curTime() + 0.2;
+  let i = -1;
+  for (let k = 0; k < LY.lines.length && LY.lines[k].t <= t; k++) i = k;
+  if (i === LY.idx && !jump) return;
+  const box = $('#sh-lyrics');
+  box.querySelector('.ly-line.now')?.classList.remove('now');
+  LY.idx = i;
+  const el = i >= 0 ? box.querySelector(`.ly-line[data-i="${i}"]`) : null;
+  if (el) {
+    el.classList.add('now');
+    if (Date.now() - LY.userScroll > 4000) box.scrollTo({ top: el.offsetTop - box.clientHeight / 2 + el.offsetHeight / 2, behavior: jump ? 'auto' : 'smooth' });
+  }
+}
+$('#sh-lyrics').addEventListener('click', e => {
+  const line = e.target.closest('.ly-line');
+  if (line && LY.lines) { LY.userScroll = 0; seek(LY.lines[+line.dataset.i].t); setTimeout(() => syncLyrics(true), 150); }
+});
+for (const ev of ['wheel', 'touchmove']) $('#sh-lyrics').addEventListener(ev, () => { LY.userScroll = Date.now(); }, { passive: true });
+$('#sh-lyrics-btn').onclick = () => toggleLyrics();
+$('#btn-lyrics').onclick = () => { if (!cur()) return; openSheet(); toggleLyrics(true); };
 function renderSheet() {
   if (sheet.classList.contains('hidden')) return;
   const it = cur();
@@ -482,6 +558,7 @@ function renderSheet() {
   $('#sh-like').classList.toggle('on', !!it.liked);
   $('#sh-like').textContent = it.liked ? '♥' : '♡';
   syncFlagButtons();
+  if (lyricsOpen()) loadLyrics(it);
   averageColor(sized(it.cover, 128)).then(c => { if (c) sheet.style.setProperty('--sh-glow', `rgba(${c.join(',')},.28)`); });
   syncSheet();
   updateProgress();
@@ -1019,7 +1096,59 @@ function relRow(list) {
   return `<h2 class="sec">New from your artists${fresh ? ` <span class="badge green">${fresh} new</span>` : ''} <a href="#/releases">Show all</a></h2>
     <div class="grid">${list.slice(0, 8).map(r => releaseCard(r, seen)).join('')}</div>`;
 }
+// ------------------------------------------------------------------ listening stats
+function fmtListen(sec) {
+  const m = Math.round(sec / 60);
+  if (m < 120) return { n: m.toLocaleString(), unit: m === 1 ? 'minute' : 'minutes' };
+  const h = sec / 3600;
+  return { n: (h < 10 ? h.toFixed(1) : Math.round(h).toLocaleString()), unit: 'hours' };
+}
+function barChart(values, labels, highlight) {
+  const max = Math.max(1, ...values);
+  return `<div class="bars" style="--n:${values.length}">${values.map((v, i) => `<div class="bar${i === highlight ? ' peak' : ''}" title="${labels[i]}: ${plural(v, 'play')}">
+    <span style="height:${Math.max(v ? 4 : 0, Math.round(v / max * 100))}%"></span></div>`).join('')}</div>
+    <div class="bar-labels" style="--n:${values.length}">${labels.map((l, i) => `<span>${values.length > 12 && i % 3 ? '' : l}</span>`).join('')}</div>`;
+}
 const views = {
+  async stats(params) {
+    setGradient('#2a2016');
+    const days = +(params.get('range') ?? 28);
+    const d = await api(`/stats?days=${days}&tz=${new Date().getTimezoneOffset()}`);
+    const ranges = [[28, 'Last 4 weeks'], [365, 'Past year'], [0, 'All time']]
+      .map(([v, l]) => `<a class="chip small ${v === days ? 'active' : ''}" href="#/stats?range=${v}">${l}</a>`).join('');
+    const head = `<h1 class="page">Your listening</h1><div class="tabs stats-tabs">${ranges}</div>`;
+    if (!d.plays) return head + `<div class="empty"><h3>Nothing played ${days ? 'in this period' : 'yet'}</h3><p>Play some music and your listening shows up here.</p></div>`;
+    const time = fmtListen(d.seconds);
+    const hourLabels = [...Array(24)].map((_, h) => h === 0 ? '12a' : h < 12 ? h + 'a' : h === 12 ? '12p' : (h - 12) + 'p');
+    const dayLabels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const peakHour = d.hours.indexOf(Math.max(...d.hours)), peakDay = d.weekdays.indexOf(Math.max(...d.weekdays));
+    const hourName = h => h < 5 ? 'late at night' : h < 12 ? 'in the morning' : h < 17 ? 'in the afternoon' : h < 21 ? 'in the evening' : 'at night';
+    const topId = registerList(d.top_tracks.map(trackItem));
+    const top = d.top_artists[0];
+    const pods = d.episodes_finished ? `<div class="stat"><b>${d.episodes_finished}</b><span>podcast episode${d.episodes_finished === 1 ? '' : 's'} finished</span></div>` : '';
+    return head + `
+      <section class="stats-hero">
+        <div class="stat big"><b>${time.n}</b><span>${time.unit} of music</span></div>
+        <div class="stat"><b>${d.plays.toLocaleString()}</b><span>plays</span></div>
+        <div class="stat"><b>${d.songs.toLocaleString()}</b><span>different songs</span></div>
+        <div class="stat"><b>${d.artists.toLocaleString()}</b><span>artists</span></div>
+        <div class="stat"><b>${d.active_days.toLocaleString()}</b><span>days with music</span></div>
+        ${pods}
+      </section>
+      ${top ? `<p class="stats-line">Your most-played artist was <a href="#/artist/${top.id}"><b>${esc(top.name)}</b></a>, with ${plural(top.plays, 'play')}.
+        You listen most ${hourName(peakHour)}, and most on ${['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'][peakDay]}.</p>` : ''}
+      <h2 class="sec">Top artists</h2>
+      <div class="grid">${d.top_artists.slice(0, 6).map((a, i) => artistCard({ ...a, album_count: 0 }).replace('<div class="s">Artist</div>', `<div class="s">#${i + 1} · ${plural(a.plays, 'play')}</div>`)).join('')}</div>
+      <h2 class="sec">Top songs <a href="#" data-act="play-list" data-list="${topId}">Play all</a></h2>
+      ${trackList(d.top_tracks, { id: topId })}
+      <h2 class="sec">Top albums</h2>
+      <div class="grid">${d.top_albums.slice(0, 6).map(a => albumCard(a, `${a.artist} · ${plural(a.plays, 'play')}`)).join('')}</div>
+      <div class="stats-charts">
+        <div class="panel"><h3>Time of day</h3>${barChart(d.hours, hourLabels, peakHour)}</div>
+        <div class="panel"><h3>Day of the week</h3>${barChart(d.weekdays, dayLabels, peakDay)}</div>
+      </div>
+      ${d.genres.length ? `<h2 class="sec">Top genres</h2><div class="genre-chips">${d.genres.map(g => `<span class="chip">${esc(g.genre)} <span class="muted">${g.plays}</span></span>`).join('')}</div>` : ''}`;
+  },
   async releases(params) {
     setGradient('#2b2a1a');
     const d = await api('/releases');
@@ -1091,7 +1220,8 @@ const views = {
 
   async library(params, tab = 'albums') {
     setGradient('#20232b');
-    const tabs = ['albums', 'artists', 'songs', 'playlists'].map(t => `<a class="chip ${t === tab ? 'active' : ''}" href="#/library/${t}">${t[0].toUpperCase() + t.slice(1)}</a>`).join('');
+    const tabs = ['albums', 'artists', 'songs', 'playlists'].map(t => `<a class="chip ${t === tab ? 'active' : ''}" href="#/library/${t}">${t[0].toUpperCase() + t.slice(1)}</a>`).join('')
+      + '<a class="chip" href="#/stats">Your stats</a>';
     let body = '', extra = '';
     if (tab === 'albums') {
       const sort = params.get('sort') || store.get('albumSort', 'recent');
