@@ -3,6 +3,7 @@
 ## 1.1.0
 - Sleep timer: stop after 15, 30, 45 or 60 minutes, or at the end of the song or episode, with a gentle fade. Works with the screen off.
 - Volume leveling also applies when the next song starts by itself in the background.
+- Music resumes by itself after another app briefly takes the sound (a notification or message tone that pauses playback), unless another music or video app keeps playing or you paused it yourself.
 
 ## 1.0.0
 - First release: your Waveshelf library and podcasts in an Android app.

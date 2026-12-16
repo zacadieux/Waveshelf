@@ -2,6 +2,9 @@ package com.cadicarp.waveshelf
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
@@ -23,9 +26,56 @@ class PlaybackService : MediaSessionService() {
     companion object {
         /** Set by MainActivity while the Waveshelf page is loaded. Returns true if the page handled it. */
         var onRemoteCommand: ((String) -> Boolean)? = null
+
+        /** After another app took the audio, resume once it's been quiet this long... */
+        private const val QUIET_MS = 1_200L
+        /** ...but only within this long of being interrupted (after that, leave it paused). */
+        private const val RESUME_WINDOW_MS = 45_000L
     }
 
     private var session: MediaSession? = null
+
+    // ------------------------------------------------------------------ resume after an interruption
+    // Brief interruptions (most notification sounds, navigation prompts) only duck or pause the music
+    // for a moment, and ExoPlayer resumes by itself. Some apps instead take the audio outright for a short
+    // sound, which Android treats like another music app starting: playback stops for good. For those, watch
+    // for the other sound to finish and resume, unless another music/video app keeps playing or the
+    // listener pauses or presses play themselves.
+    private val main = Handler(Looper.getMainLooper())
+    private val audioManager by lazy { getSystemService(AudioManager::class.java) }
+    private var interruptedAt = 0L
+    private var quietSince = 0L
+    private var exoRef: ExoPlayer? = null
+    private val resumeWatch = object : Runnable {
+        override fun run() {
+            val exo = exoRef ?: return
+            val now = System.currentTimeMillis()
+            if (interruptedAt == 0L || exo.playWhenReady) return
+            if (now - interruptedAt > RESUME_WINDOW_MS) { interruptedAt = 0L; return }
+            if (audioManager?.isMusicActive == true) {
+                quietSince = 0L  // something else is still playing
+            } else if (quietSince == 0L) {
+                quietSince = now
+            } else if (now - quietSince >= QUIET_MS) {
+                interruptedAt = 0L
+                exo.play()  // asks Android for the audio again
+                return
+            }
+            main.postDelayed(this, 400L)
+        }
+    }
+    private val interruptionListener = object : Player.Listener {
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            main.removeCallbacks(resumeWatch)
+            if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+                interruptedAt = System.currentTimeMillis()
+                quietSince = 0L
+                main.postDelayed(resumeWatch, 800L)
+            } else {
+                interruptedAt = 0L  // playing again, or paused on purpose (button, headphones unplugged)
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -40,6 +90,8 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true) // pause when headphones are unplugged
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        exoRef = exo
+        exo.addListener(interruptionListener)
 
         val extraCommands = setOf(
             Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
@@ -92,6 +144,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        main.removeCallbacks(resumeWatch)
+        exoRef?.removeListener(interruptionListener)
+        exoRef = null
         session?.run {
             player.release()
             release()
