@@ -37,6 +37,7 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - Feeds are refreshed automatically, and new episodes appear on Home
 - Remembers where you stopped each episode, has a "Continue listening" row and played/unplayed marks
 - Playback speed control (0.75×–2×)
+- **5 episodes per show**: only the newest 5 episodes of each show are kept (older ones and their downloads are removed when new ones come out). Episodes you're partway through, and ones you downloaded yourself, are kept too. `PODCAST_MAX_EPISODES` changes the number (`0` keeps everything)
 - **Auto-download** (switch on each show's page): keeps the 2 newest episodes on the server. Each new episode takes the place of one you've played, whose download is deleted; if you haven't played them, it replaces the oldest. Played episodes stay until a new one comes out, back episodes aren't pulled in, and at most 2 downloads run at a time. `PODCAST_AUTO_EPISODES` changes the number
 - Downloads are polite too: one at a time from each host, at least 5 seconds apart, at most 60 an hour per host, and capped at 2 MB/s each (`PODCAST_DOWNLOAD_KBPS`). A host that answers "slow down" rests before its next download, and auto-downloads retry by themselves
 - Episodes can be downloaded to the server so they keep working if the feed removes them. A downloaded episode is deleted a week after everyone subscribed has finished it (`PODCAST_KEEP_DAYS`)
@@ -142,6 +143,7 @@ All configuration is done with environment variables.
 | `SCAN_ON_START` | `true` | Scan the library when the server starts |
 | `SCAN_INTERVAL_MIN` | `60` | Re-scan every N minutes (`0` = off) |
 | `PODCAST_REFRESH_HOURS` | `2` | Check feeds every N hours (`0` = off) |
+| `PODCAST_MAX_EPISODES` | `5` | Episodes kept per show, newest first (`0` = all) |
 | `PODCAST_AUTO_EPISODES` | `2` | How many episodes auto-download keeps per show |
 | `PODCAST_DOWNLOAD_KBPS` | `2048` | Speed cap per episode download in KB/s (`0` = no cap) |
 | `PODCAST_KEEP_DAYS` | `7` | Delete a downloaded episode this many days after everyone subscribed has finished it (`0` = keep forever) |

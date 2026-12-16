@@ -66,6 +66,7 @@ async def lifespan(_app):
     db.init()
     log.info("Music folders: %s | data: %s | ffmpeg: %s", config.MUSIC_DIRS, config.DATA_DIR, FFMPEG or "not found")
     metadata.start()
+    threading.Thread(target=podcasts.trim_all, daemon=True).start()  # apply the episode limit to existing shows
     scanner.after_scan.append(flags.tidy)
     scanner.after_scan.append(loudness.start)
     scanner.after_scan.append(mixes.forget)
@@ -750,6 +751,7 @@ def podcast(pid: int, user=Depends(current_user)):
     out["subscribed"] = bool(out["subscribed"])
     out["auto_download"] = bool(out["auto_download"])
     out["auto_episodes"] = config.PODCAST_AUTO_EPISODES
+    out["max_episodes"] = config.PODCAST_MAX_EPISODES
     return {**out, "episodes": eps}
 
 

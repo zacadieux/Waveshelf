@@ -1522,6 +1522,7 @@ const views = {
         ${unplayed.length > 1 ? `<button class="btn" data-act="play-list" data-list="${listId}" title="Oldest unplayed first">Play unplayed in order</button>` : ''}
         ${p.link ? `<a class="btn" href="${esc(p.link)}" target="_blank" rel="noopener">${yt ? 'YouTube' : 'Website'} ↗</a>` : ''}
         ${p.last_error ? `<span class="error">Last refresh failed: ${esc(p.last_error)}</span>` : ''}</div>
+      ${p.max_episodes ? `<p class="muted ep-limit">Waveshelf keeps the ${p.max_episodes} newest episodes of each show${p.episodes.length > p.max_episodes ? ', plus ones you\'re partway through or downloaded yourself' : ''}.</p>` : ''}
       ${p.subscribed ? `<label class="auto-dl" title="Keeps the ${p.auto_episodes} newest episodes on the server">
         <input type="checkbox" id="pod-auto" data-id="${p.id}" ${p.auto_download ? 'checked' : ''}><span class="switch" aria-hidden="true"></span>
         <span><b>Auto-download</b><br><small class="muted">Keeps the ${p.auto_episodes} newest episodes on the server. Each new episode takes the place of one you've played (or the oldest, if you're behind).</small></span></label>` : ''}

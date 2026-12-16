@@ -586,3 +586,4 @@ body.playing .play-btn.big .i-pause { display: block; }
 .ed-actions .spacer { flex: 1; }
 @media (max-width: 520px) { .ed-grid { gap: 10px; } .ed-field:nth-of-type(3), .ed-field:nth-of-type(4) { grid-column: 1 / -1; } }
 .flag-btns { display: flex; gap: 6px; }
+.ep-limit { font-size: 13px; margin: -10px 0 14px; }

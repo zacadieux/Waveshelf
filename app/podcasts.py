@@ -94,6 +94,9 @@ def _rss_entries(parsed) -> list[tuple]:
 
 
 def _save_episodes(conn, podcast_id: int, rows: list[tuple]) -> int:
+    limit = config.PODCAST_MAX_EPISODES
+    if limit:  # only the newest few: older ones are never added (so they don't come back after trimming)
+        rows = sorted(rows, key=lambda r: r[5] or 0, reverse=True)[:limit]
     new = 0
     for guid, title, desc, url, mime, pub_ts, duration, img in rows:
         values = (title, desc, url, mime, pub_ts, duration, img)
@@ -105,7 +108,41 @@ def _save_episodes(conn, podcast_id: int, rows: list[tuple]) -> int:
             conn.execute("UPDATE episodes SET title=?,description=COALESCE(NULLIF(?,''),description),audio_url=?,mime=?,"
                          "pub_date=COALESCE(?,pub_date),duration=COALESCE(?,duration),image_url=? "
                          "WHERE podcast_id=? AND guid=?", values + (podcast_id, guid))
+    trim(conn, podcast_id)
     return new
+
+
+def trim(conn, podcast_id: int) -> int:
+    """Keep the newest PODCAST_MAX_EPISODES episodes of a show. Also kept: episodes someone is partway
+    through, and ones downloaded by hand. Removes the rest, with their downloaded files."""
+    limit = config.PODCAST_MAX_EPISODES
+    if not limit:
+        return 0
+    eps = conn.execute(
+        """SELECT e.id, e.local_path, e.auto,
+                  EXISTS(SELECT 1 FROM episode_progress p WHERE p.episode_id=e.id AND p.completed=0 AND p.position > 5) AS listening
+           FROM episodes e WHERE e.podcast_id=? ORDER BY e.pub_date DESC, e.id DESC""", (podcast_id,)).fetchall()
+    removed = 0
+    for e in eps[limit:]:
+        if e["listening"] or (e["local_path"] and not e["auto"]):
+            continue
+        if e["id"] in _downloads:
+            continue  # being downloaded right now; it goes next time
+        try:
+            delete_download(conn, e["id"])
+        except OSError:
+            pass
+        conn.execute("DELETE FROM episode_progress WHERE episode_id=?", (e["id"],))
+        conn.execute("DELETE FROM episodes WHERE id=?", (e["id"],))
+        removed += 1
+    if removed:
+        log.info("Podcast %s: removed %d older episodes (keeping the newest %d)", podcast_id, removed, limit)
+    return removed
+
+
+def trim_all() -> int:
+    with db.session() as conn:
+        return sum(trim(conn, r[0]) for r in conn.execute("SELECT id FROM podcasts").fetchall())
 
 
 def refresh(conn, podcast_id: int, parsed=None) -> int:
@@ -176,6 +213,8 @@ def add(conn, text: str, directory_id: str | None = None) -> tuple[int, bool]:
 
 def backfill_youtube(podcast_id: int) -> None:
     """A YouTube feed only lists the newest 15 videos; add older long-form videos too (runs in the background)."""
+    if config.PODCAST_MAX_EPISODES and config.PODCAST_MAX_EPISODES <= 15:
+        return  # the feed's newest 15 already cover the episode limit
     with db.session() as conn:
         row = conn.execute("SELECT feed_url, kind FROM podcasts WHERE id=?", (podcast_id,)).fetchone()
     if not row or row["kind"] != "youtube":

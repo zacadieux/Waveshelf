@@ -52,6 +52,9 @@ PODCASTINDEX_KEY = (os.environ.get("PODCASTINDEX_KEY") or "").strip()
 PODCASTINDEX_SECRET = (os.environ.get("PODCASTINDEX_SECRET") or "").strip()
 # Downloaded episodes are deleted this many days after everyone subscribed has finished them (0 = keep forever)
 # Shows with auto-download on keep this many of their newest episodes on the server
+# Keep only this many episodes of each show (newest first; 0 = keep all). Episodes someone is partway
+# through, and ones downloaded by hand, are kept as well.
+PODCAST_MAX_EPISODES = max(0, int(os.environ.get("PODCAST_MAX_EPISODES", "5")))
 PODCAST_AUTO_EPISODES = max(1, int(os.environ.get("PODCAST_AUTO_EPISODES", "2")))
 # Speed cap for each podcast episode download, in KB/s (0 = no cap)
 PODCAST_DOWNLOAD_KBPS = max(0, int(os.environ.get("PODCAST_DOWNLOAD_KBPS", "2048")))
