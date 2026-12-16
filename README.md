@@ -199,6 +199,7 @@ Once it's on HTTPS, set `COOKIE_SECURE=true`.
 ## Tips
 
 - **Tag your files.** Good tags still make matching faster and more accurate. Albums tagged with [MusicBrainz Picard](https://picard.musicbrainz.org/) are matched instantly by their release ID, with no searching.
+- **Track numbers come only from tags.** Numbers at the start of file names ("01 - Song.mp3") are never used as track numbers or kept in titles; untagged albums play in file-name order. Titles that really start with a number ("7 Rings", "1999") are left alone
 - **Untagged files are fine too.** When tags are missing or useless ("Track 01"), Waveshelf reads the file name and folders:
   - track and disc numbers (`03 - …`, `1-07 …`)
   - `Artist - Title`, `Title - Artist` and `Artist - Album - Title`

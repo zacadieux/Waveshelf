@@ -339,7 +339,7 @@ def _migrate_v1(conn):
         log.warning("Foreign key check after migration reported %d issue(s)", len(problems))
 
 
-TAG_CLEANUP_VERSION = "2"
+TAG_CLEANUP_VERSION = "3"
 
 
 def _strip_upload_tags(conn):
@@ -348,7 +348,7 @@ def _strip_upload_tags(conn):
     if get_meta(conn, "upload_tag_cleanup") == TAG_CLEANUP_VERSION:
         return
     from . import cleanup
-    hint = ("title LIKE '%official%' OR title LIKE '%oficial%' OR title LIKE '%officiel%' OR title LIKE '%video%' "
+    hint = ("title GLOB '[0-9]*' OR title LIKE 'track%' OR title LIKE '%official%' OR title LIKE '%oficial%' OR title LIKE '%officiel%' OR title LIKE '%video%' "
             "OR title LIKE '%audio%' OR title LIKE '%lyric%' OR title LIKE '%visuali%' OR title LIKE '%letra%' "
             "OR title LIKE '% MV%' OR title LIKE '%M/V%' OR title LIKE '%HD%' OR title LIKE '%4K%' OR title LIKE '%explicit%'")
     changed = 0
@@ -361,6 +361,8 @@ def _strip_upload_tags(conn):
                     conn.execute("UPDATE albums SET sort_title=? WHERE id=?", (sort_key_text(new), row[0]))
                 changed += 1
     set_meta(conn, "upload_tag_cleanup", TAG_CLEANUP_VERSION)
+    # v3 stopped taking track numbers from file names: read every file again once to clear them
+    set_meta(conn, "needs_full_scan", "1")
     if changed:
         log.info("Removed upload tags such as '(Official Video)' from %d titles", changed)
 

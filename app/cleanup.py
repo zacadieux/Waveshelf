@@ -27,6 +27,9 @@ _TRAIL_FEAT = re.compile(r"\s*[\(\[]?\s*\b(?:ft|feat|featuring)\b\.?\s+([^\)\]]+
 _FT = re.compile(r"\s+\b(?:ft|feat|featuring)\b\.?\s+", re.I)
 _SPLIT = re.compile(r"\s*(?:,|&|\+|\s x\s|\bft\b\.?|\bfeat\b\.?|\bfeaturing\b|\bwith\b|\band\b)\s*", re.I)
 _PARENS = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]")
+# A track number at the start of a title: "01 Song", "01. Song", "1. Song", "3 - Song", "1-07 Song", "Track 03 - Song".
+# Not "7 Rings", "99 Problems", "1999" or "22": a bare number without a leading zero or a separator is part of the title.
+_LEAD_NUM = re.compile(r"^\s*(?:track\s*)?(?:\d{1,2}\s*[-.]\s*)?(?:0\d{1,2}(?:\s*[-._)]\s*|\s+)|\d{1,3}(?:\s*[.)]\s*|\s+-\s+|\s*_\s*))(?=\S)", re.I)
 
 # Album names that download tools and folders use instead of a real album.
 GENERIC_ALBUMS = {"music", "musics", "my music", "downloads", "download", "youtube", "youtube music", "songs",
@@ -75,12 +78,19 @@ def without_parens(title: str) -> str:
     return _PARENS.sub("", title).strip() or title
 
 
+def strip_track_number(title: str | None) -> str | None:
+    if not title:
+        return title
+    t = _LEAD_NUM.sub("", title, count=1).strip()
+    return t if t and not t.isdigit() else title
+
+
 def strip_tags(title: str | None) -> str | None:
     """Only remove upload tags ('(Official Video)', '- Official Audio', '[Lyrics]'…); nothing else changes.
     Used to tidy titles that are already in the library."""
     if not title:
         return title
-    t = title.strip()
+    t = strip_track_number(title.strip())
     previous = None
     while previous != t:
         previous = t
@@ -92,7 +102,7 @@ def strip_tags(title: str | None) -> str | None:
 def clean_title(title: str, artist: str | None = None) -> tuple[str, str | None]:
     """Returns (clean title, artist credit found in the title or None)."""
     original = (title or "").strip()
-    t = _TRAIL_BAR.sub("", original)
+    t = strip_track_number(_TRAIL_BAR.sub("", original))
     credit = None
     if " - " in t:
         left, right = (p.strip() for p in t.split(" - ", 1))

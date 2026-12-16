@@ -376,7 +376,7 @@ def album(album_id: int, user=Depends(current_user)):
         a = conn.execute(ALBUM_SQL + " WHERE al.id=? GROUP BY al.id", (album_id,)).fetchone()
         if not a:
             raise HTTPException(404, "Album not found")
-        tracks = rows(conn.execute(TRACK_SQL + " WHERE t.album_id=? ORDER BY t.disc_no, t.track_no, t.title",
+        tracks = rows(conn.execute(TRACK_SQL + " WHERE t.album_id=? ORDER BY t.disc_no, t.track_no, t.path",
                                    (user["id"], album_id)))
     return {**dict(a), "tracks": tracks}
 

@@ -86,8 +86,7 @@ def read_tags(path: str, root: str | None = None, numbered: bool = False, known_
             if r["how"] != "title, folder guess":  # a lone folder name isn't shown as the artist
                 artist = artist or r["artist"]
             album = album or r["album"]
-            track_no = track_no or r["track_no"]
-            disc_no = disc_no or r["disc_no"]
+            # Track and disc numbers only come from the file's tags, never from its name.
             year = year or r["year"]
     artist = artist or "Unknown Artist"
     title = title or base
