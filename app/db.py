@@ -339,6 +339,32 @@ def _migrate_v1(conn):
         log.warning("Foreign key check after migration reported %d issue(s)", len(problems))
 
 
+TAG_CLEANUP_VERSION = "2"
+
+
+def _strip_upload_tags(conn):
+    """Once per cleanup version: take '(Official Video)', '- Official Audio' and the like off the song and
+    album titles already in the library (new and changed files are cleaned as they're scanned)."""
+    if get_meta(conn, "upload_tag_cleanup") == TAG_CLEANUP_VERSION:
+        return
+    from . import cleanup
+    hint = ("title LIKE '%official%' OR title LIKE '%oficial%' OR title LIKE '%officiel%' OR title LIKE '%video%' "
+            "OR title LIKE '%audio%' OR title LIKE '%lyric%' OR title LIKE '%visuali%' OR title LIKE '%letra%' "
+            "OR title LIKE '% MV%' OR title LIKE '%M/V%' OR title LIKE '%HD%' OR title LIKE '%4K%' OR title LIKE '%explicit%'")
+    changed = 0
+    for table in ("tracks", "albums"):
+        for row in conn.execute(f"SELECT id, title FROM {table} WHERE {hint}").fetchall():
+            new = cleanup.strip_tags(row[1])
+            if new and new != row[1]:
+                conn.execute(f"UPDATE {table} SET title=? WHERE id=?", (new, row[0]))
+                if table == "albums":
+                    conn.execute("UPDATE albums SET sort_title=? WHERE id=?", (sort_key_text(new), row[0]))
+                changed += 1
+    set_meta(conn, "upload_tag_cleanup", TAG_CLEANUP_VERSION)
+    if changed:
+        log.info("Removed upload tags such as '(Official Video)' from %d titles", changed)
+
+
 def init() -> None:
     import os
     for d in (config.DATA_DIR, config.COVER_DIR, config.PODCAST_DIR):
@@ -366,6 +392,7 @@ def init() -> None:
     conn.execute("""CREATE TABLE IF NOT EXISTS playstate (
         user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
         device_id TEXT, device TEXT, data TEXT NOT NULL, updated INTEGER NOT NULL)""")
+    _strip_upload_tags(conn)
     from . import dedupe, flags, lyrics, releases  # (imported here: they import this module)
     dedupe.init(conn)
     lyrics.init(conn)

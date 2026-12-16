@@ -9,10 +9,20 @@ import unicodedata
 # Parenthesised / bracketed bits that describe the upload, not the song.
 _JUNK_WORDS = (r"official|video|audio|lyrics?|visuali[sz]er|music\s*video|\bmv\b|m/v|\bhd\b|\bhq\b|\b4k\b|1080p|"
                r"starring|directed|\bdir\.|prod\.?|produced\s+by|explicit|clean\s+version|full\s+song|out\s+now|"
-               r"premiere|official\s+trailer|color\s*coded|eng\s*sub|subtitulado|letra|unofficial")
+               r"premiere|official\s+trailer|color\s*coded|eng\s*sub|subtitulado|letra|unofficial|"
+               r"officiel|oficial|ufficiale|offizielles?|clip\s+officiel")
 _JUNK = re.compile(r"\s*[\(\[\{【][^\)\]\}】]*?(?:" + _JUNK_WORDS + r")[^\)\]\}】]*[\)\]\}】]", re.I)
 _TRAIL_QUOTE = re.compile(r"\s*[\"“„][^\"”“]{1,60}[\"”]\s*$")           # 'Song "Album Name"'
 _TRAIL_BAR = re.compile(r"\s+[|｜]\s+.*$")                                  # 'Song | Official Video'
+# The same tags without brackets at the end: 'Song - Official Video', 'Song Official Audio', 'Song - Lyric Video',
+# 'Song Clip Officiel'. Only phrases that clearly describe an upload (they say "official", or "music/lyric video").
+_TRAIL_TAG = re.compile(
+    r"\s*(?:[-–—:~]\s*)?(?:"
+    r"(?:official|oficial|officiel|ufficiale)\s+(?:hd\s+|4k\s+|hq\s+|music\s+|lyrics?\s+|animated\s+|audio\s+)?"
+    r"(?:music\s+)?(?:video|audio|visuali[sz]er|clip|lyrics?)(?:\s+(?:hd|4k|hq))?"
+    r"|(?:music|lyrics?)\s+video(?:\s+(?:hd|4k))?"
+    r"|(?:clip|video|v[ií]deo|audio)\s+(?:officiel|oficial|ufficiale)"
+    r")\s*$", re.I)
 _TRAIL_FEAT = re.compile(r"\s*[\(\[]?\s*\b(?:ft|feat|featuring)\b\.?\s+([^\)\]]+?)\s*[\)\]]?\s*$", re.I)
 _FT = re.compile(r"\s+\b(?:ft|feat|featuring)\b\.?\s+", re.I)
 _SPLIT = re.compile(r"\s*(?:,|&|\+|\s x\s|\bft\b\.?|\bfeat\b\.?|\bfeaturing\b|\bwith\b|\band\b)\s*", re.I)
@@ -65,6 +75,20 @@ def without_parens(title: str) -> str:
     return _PARENS.sub("", title).strip() or title
 
 
+def strip_tags(title: str | None) -> str | None:
+    """Only remove upload tags ('(Official Video)', '- Official Audio', '[Lyrics]'…); nothing else changes.
+    Used to tidy titles that are already in the library."""
+    if not title:
+        return title
+    t = title.strip()
+    previous = None
+    while previous != t:
+        previous = t
+        t = _JUNK.sub("", t).strip()
+        t = _TRAIL_TAG.sub("", t).strip()
+    return t or title
+
+
 def clean_title(title: str, artist: str | None = None) -> tuple[str, str | None]:
     """Returns (clean title, artist credit found in the title or None)."""
     original = (title or "").strip()
@@ -80,7 +104,12 @@ def clean_title(title: str, artist: str | None = None) -> tuple[str, str | None]
     while previous != t:  # strip repeatedly: 'Song (Official Video) "Album"'
         previous = t
         t = _JUNK.sub("", t).strip()
+        t = _TRAIL_TAG.sub("", t).strip()
         t = _TRAIL_QUOTE.sub("", t).strip()
+    if " - " in t and artist:  # 'Song (Official Video) - Artist' -> 'Song'
+        left, right = (p.strip() for p in t.rsplit(" - ", 1))
+        if left and _simple(right) == _simple(artist):
+            t = left
     m = _TRAIL_FEAT.search(t)
     if m and m.start() > 0:
         feat = m.group(1).strip()
