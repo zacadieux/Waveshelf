@@ -571,3 +571,18 @@ body.playing .play-btn.big .i-pause { display: block; }
   .resume-card .btn { grid-column: 1 / -1; grid-row: 2; justify-content: center; }
   .resume-card .icon-btn { grid-column: 3; grid-row: 1; align-self: start; }
 }
+
+/* ---------------------------------------------------------------- edit song details */
+#modal:has(#edit-form) { width: min(600px, 100%); }
+.ed-path { font: 12px ui-monospace, monospace; margin: -8px 0 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; }
+.ed-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--dust); min-width: 0; }
+.ed-field.wide { grid-column: 1 / -1; }
+.ed-field .field { width: 100%; color: var(--paper); font: inherit; font-size: 15px; }
+.ed-field small { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-mark { font-style: normal; color: var(--brass); font-size: 11.5px; margin-left: 4px; }
+.ed-note { grid-column: 1 / -1; font-size: 12.5px; margin: 2px 0 0; }
+.ed-actions { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; }
+.ed-actions .spacer { flex: 1; }
+@media (max-width: 520px) { .ed-grid { gap: 10px; } .ed-field:nth-of-type(3), .ed-field:nth-of-type(4) { grid-column: 1 / -1; } }
+.flag-btns { display: flex; gap: 6px; }

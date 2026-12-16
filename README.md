@@ -46,6 +46,11 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - The best copy stays (tagged over loose, lossless over MP3), and likes, playlists and history move to it. The same song on two real albums (album and greatest hits) stays twice
 - Nothing is deleted from disk. Hidden copies are skipped by later scans, and come back if the kept copy is removed. See the list in **Settings → Library**. Turn off with `HIDE_DUPLICATES=false`
 
+**Edit song details** (admins: "Edit song details…" in any song's ⋯ menu, or **Edit** next to a flagged song)
+- Change the title, artist (including "feat." credits), album, album artist, track and disc number, year and genre
+- Edits are kept by Waveshelf, so your music files are never modified (the music folder is mounted read-only). They're re-applied after every scan, and online lookups leave edited songs alone
+- Moving a song to another album creates it (with the artwork) if needed. Editing a flagged song closes its flags. **Use the file's tags** undoes the edit
+
 **Flag songs that need fixing**
 - The ⚑ button next to ♡ on the player (and "Flag a problem…" in any song's menu) lets anyone report a wrong title, artist, album, artwork, an audio problem or a duplicate, with an optional note
 - Flagged songs are written to `flagged-songs.txt` in the data folder, with each file's path, what Waveshelf shows, and every report

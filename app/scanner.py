@@ -7,7 +7,7 @@ import time
 
 import mutagen
 
-from . import cleanup, config, db, dedupe, filenames, loudness
+from . import cleanup, config, db, dedupe, edits, filenames, loudness
 
 log = logging.getLogger("waveshelf.scanner")
 
@@ -356,6 +356,7 @@ def scan(full: bool = False) -> None:
                         seen.update(_process_dir(conn, directory, audio, existing, caches, full, root))
                         conn.commit()
 
+            edits.reapply(conn)  # hand-edited details win over the file's tags
             # Remove tracks whose files are gone (only under folders that are currently reachable).
             gone = [t for p, t in existing.items() if p not in seen
                     and any(p.startswith(r + os.sep) for r in available_roots)]
@@ -396,6 +397,27 @@ def scan(full: bool = False) -> None:
                 hook()
             except Exception:
                 log.exception("After-scan hook failed")
+
+
+def rescan_file(path: str) -> None:
+    """Read one file's tags again right now (used when a hand edit is undone)."""
+    root = next((os.path.abspath(r) for r in config.MUSIC_DIRS
+                 if os.path.abspath(path).startswith(os.path.abspath(r) + os.sep)), None)
+    if not _lock.acquire(timeout=120):
+        return
+    try:
+        conn = db.connect()
+        try:
+            existing = {r["path"]: dict(r) for r in conn.execute("SELECT id, path, mtime, size FROM tracks WHERE path=?", (path,))}
+            caches = {"artist": {}, "album": {}, "covered": set(), "dups": {}}
+            _process_dir(conn, os.path.dirname(path), [os.path.basename(path)], existing, caches, True, root)
+            edits.reapply(conn)
+            edits._tidy(conn)
+            conn.commit()
+        finally:
+            conn.close()
+    finally:
+        _lock.release()
 
 
 after_scan: list = []  # callables run when a scan finishes (e.g. start the online lookup)

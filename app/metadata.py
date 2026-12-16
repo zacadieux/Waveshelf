@@ -363,6 +363,9 @@ def _write_album(conn, album_id: int, rel: dict, score: float, state: str) -> in
 
 
 def _write_track(conn, track_id: int, album_id: int, rt: dict, rel: dict):
+    from . import edits
+    if edits.has(conn, track_id):
+        return  # details edited by hand: keep them
     f = _release_fields(rel)
     credit = rt["credit"] or []
     # "A feat. B & C": the song belongs to A; the full credit is shown as text.

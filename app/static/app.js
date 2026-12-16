@@ -835,6 +835,60 @@ function hideMenu() { $('#menu').classList.add('hidden'); }
 document.addEventListener('mousedown', e => { if (!e.target.closest('#menu')) hideMenu(); });
 window.addEventListener('resize', hideMenu);
 
+// ------------------------------------------------------------------ edit song details (admins)
+async function editModal(trackId) {
+  let d;
+  try { d = await api(`/tracks/${trackId}/details`); } catch (e) { return toast(e.message, true); }
+  const ed = d.edited?.fields || {};
+  const field = (key, label, value, { type = 'text', fromFile = null, list = null, wide = false, min = null } = {}) =>
+    `<label class="ed-field${wide ? ' wide' : ''}"><span>${label}${ed[key] !== undefined ? ' <i class="ed-mark">edited</i>' : ''}</span>
+      <input class="field" name="${key}" type="${type}" value="${esc(value ?? '')}" ${type === 'number' ? `min="${min ?? 1}" inputmode="numeric"` : ''} ${list ? `list="${list}"` : ''} autocomplete="off">
+      ${fromFile && fromFile !== value ? `<small class="muted">In the file: ${esc(fromFile)}</small>` : ''}</label>`;
+  openModal(`<h3>Edit song details</h3>
+    <p class="muted ed-path" title="${esc(d.path)}">${esc(d.path.split('/').slice(-3).join('/'))}</p>
+    <form id="edit-form" class="ed-grid">
+      ${field('title', 'Title', d.title, { fromFile: d.tag_title, wide: true })}
+      ${field('artist', 'Artist', d.artist, { fromFile: d.tag_artist, wide: true })}
+      ${field('album', 'Album', d.album, { fromFile: d.tag_album })}
+      ${field('album_artist', 'Album artist', d.album_artist)}
+      ${field('track_no', 'Track', d.track_no, { type: 'number' })}
+      ${field('disc_no', 'Disc', d.disc_no, { type: 'number' })}
+      ${field('year', 'Year', d.year, { type: 'number', min: 1000 })}
+      ${field('genre', 'Genre', d.genre, { list: 'ed-genres' })}
+      <datalist id="ed-genres">${d.genres.map(g => `<option value="${esc(g)}">`).join('')}</datalist>
+      <p class="muted ed-note">Changes are kept by Waveshelf (your music files aren't modified) and stay through rescans and online lookups.${d.edited?.by ? ` Last edited by ${esc(d.edited.by)} ${timeAgo(d.edited.updated)}.` : ''}</p>
+      <div class="modal-actions ed-actions">${d.edited?.fields ? '<button type="button" class="btn" data-reset>Use the file\'s tags</button>' : ''}
+        <span class="spacer"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save</button></div>
+    </form>`);
+  const form = $('#edit-form');
+  const initial = Object.fromEntries(new FormData(form));
+  $('#modal').onclick = async e => {
+    if (e.target.closest('[data-close]')) return closeModal();
+    if (e.target.closest('[data-reset]')) {
+      try { await api(`/tracks/${trackId}/details`, { method: 'DELETE' }); } catch (err) { return toast(err.message, true); }
+      closeModal(); toast("Back to the file's own tags"); afterEdit(trackId);
+    }
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const now = Object.fromEntries(new FormData(form));
+    const changed = Object.fromEntries(Object.entries(now).filter(([k, v]) => v.trim() !== (initial[k] || '').trim()));
+    if (!Object.keys(changed).length) return closeModal();
+    try { await api(`/tracks/${trackId}/details`, { method: 'PUT', body: changed }); }
+    catch (err) { return toast(err.message, true); }
+    closeModal(); toast('Song details saved'); afterEdit(trackId);
+  };
+}
+async function afterEdit(trackId) {
+  // refresh the song wherever it's showing: the queue, the player and the current page
+  try {
+    const fresh = await api(`/tracks/${trackId}`);
+    for (let i = 0; i < P.queue.length; i++) if (P.queue[i].type === 'track' && P.queue[i].id === trackId) P.queue[i] = { ...P.queue[i], ...trackItem(fresh) };
+    renderNowPlaying(); persistQueue();
+  } catch { }
+  delete S.flags[trackId]; syncFlagButtons();
+  route();
+}
 // ------------------------------------------------------------------ flag a song for fixing
 S.flags = {};
 function syncFlagButtons() {
@@ -885,6 +939,7 @@ function trackMenu(x, y, list, i) {
     { label: 'Add to queue', fn: () => addToQueue([it]) },
     { label: 'Add to playlist…', fn: () => addToPlaylistModal([it.id]) },
     { label: it.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', fn: () => toggleLike(it.id) },
+    ...(S.me?.is_admin ? [{ label: 'Edit song details…', fn: () => editModal(it.id) }] : []),
     { label: S.flags?.[it.id] ? 'Edit flag…' : 'Flag a problem…', fn: () => flagModal(it) },
     { label: 'Start radio from this song', fn: async () => { const r = await api(`/radio?seed_track=${it.id}`); playItems([it, ...r.map(trackItem)]); } },
     '-',
@@ -1106,6 +1161,7 @@ document.addEventListener('click', async e => {
       if (a === 'release') { return openRelease(act.dataset.id); }
       if (a === 'play-mix') { return playMix(act.dataset.key); }
       if (a === 'resume-remote') { return resumeRemote(); }
+      if (a === 'edit-song') { return editModal(+act.dataset.id); }
       if (a === 'resume-dismiss') { store.set('resumeDismissed', S.remote?.updated || 0); act.closest('.resume-card').remove(); return; }
       if (a === 'releases-check') { await api('/releases/check', { method: 'POST' }); toast('Checking your artists for new music…'); setTimeout(route, 1500); return; }
       if (a === 'releases-unhide') { const r = await api('/releases/hidden', { method: 'DELETE' }); toast(r.restored ? `${plural(r.restored, 'release')} shown again` : 'Nothing was hidden'); return route(); }
@@ -1574,7 +1630,8 @@ async function flagPanel() {
       <div class="flag-info"><div class="ellipsis"><b>${esc(f.title || f.path.split('/').pop())}</b>${f.artist ? ` <span class="muted">· ${esc(f.artist)}</span>` : ''}</div>
         <div class="muted flag-why">${esc(d.reasons[f.reason] || f.reason)}${f.note ? `: ${esc(f.note)}` : ''} <span>(${esc(f.username || 'someone')}, ${fmtDate(f.created)})</span></div>
         <div class="muted flag-path ellipsis" title="${esc(f.path)}">${esc(f.path)}</div></div>
-      ${f.album_id ? `<a class="btn small" href="#/album/${f.album_id}">Album</a>` : ''}</div>`).join('');
+      <span class="flag-btns">${f.track_id ? `<button class="btn small" data-act="edit-song" data-id="${f.track_id}">Edit</button>` : ''}
+      ${f.album_id ? `<a class="btn small" href="#/album/${f.album_id}">Album</a>` : ''}</span></div>`).join('');
   return `<p class="muted" style="font-size:14px;margin-top:-6px">Songs listeners flagged with the ⚑ button. They're also listed in <code>${esc(d.file)}</code> on the server.
       A flag clears itself after a rescan when the file's tags change or the file is removed.</p>
     ${rows ? `<div class="flag-list">${rows}</div>` : '<p class="muted">Nothing flagged right now.</p>'}

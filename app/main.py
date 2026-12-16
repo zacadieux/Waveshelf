@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import auth, backup, config, db, dedupe, flags, images, loudness, lyrics, mixes, releases, metadata, podcast_sources, podcasts, scanner
+from . import auth, backup, config, db, dedupe, edits, flags, images, loudness, lyrics, mixes, releases, metadata, podcast_sources, podcasts, scanner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -1193,6 +1193,62 @@ async def track_lyrics(track_id: int, user=Depends(current_user)):
         return await asyncio.to_thread(lyrics.get, track_id)
     except LookupError as exc:
         raise HTTPException(404, str(exc))
+
+
+@app.get("/api/tracks/{track_id}")
+def one_track(track_id: int, user=Depends(current_user)):
+    with db.session() as conn:
+        found = rows(conn.execute(TRACK_SQL + " WHERE t.id=?", (user["id"], track_id)))
+    if not found:
+        raise HTTPException(404, "Song not found")
+    return found[0]
+
+
+@app.get("/api/tracks/{track_id}/details")
+def song_details(track_id: int, user=Depends(admin_user)):
+    with db.session() as conn:
+        t = conn.execute("""SELECT t.id, t.path, t.title, COALESCE(t.artist_credit, a.name) AS artist, al.title AS album,
+                                   aa.name AS album_artist, t.track_no, t.disc_no, t.year, t.genre, t.format, t.duration,
+                                   t.tag_title, t.tag_artist, t.tag_album, t.mb_status
+                            FROM tracks t JOIN artists a ON a.id=t.artist_id JOIN albums al ON al.id=t.album_id
+                            JOIN artists aa ON aa.id=al.artist_id WHERE t.id=?""", (track_id,)).fetchone()
+        if not t:
+            raise HTTPException(404, "Song not found")
+        out = dict(t)
+        out["edited"] = edits.get(conn, track_id)
+        out["genres"] = [r[0] for r in conn.execute(
+            "SELECT genre FROM tracks WHERE genre IS NOT NULL AND genre<>'' GROUP BY genre ORDER BY COUNT(*) DESC LIMIT 40")]
+    return out
+
+
+class DetailsIn(BaseModel):
+    title: str | None = None
+    artist: str | None = None
+    album: str | None = None
+    album_artist: str | None = None
+    track_no: int | str | None = None
+    disc_no: int | str | None = None
+    year: int | str | None = None
+    genre: str | None = None
+
+
+@app.put("/api/tracks/{track_id}/details")
+def edit_song(track_id: int, body: DetailsIn, user=Depends(admin_user)):
+    try:
+        return {"ok": True, "fields": edits.save(track_id, body.model_dump(exclude_unset=True), user["username"])}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@app.delete("/api/tracks/{track_id}/details")
+async def reset_song(track_id: int, user=Depends(admin_user)):
+    try:
+        await asyncio.to_thread(edits.reset, track_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    return {"ok": True}
 
 
 @app.get("/api/flags/reasons")
