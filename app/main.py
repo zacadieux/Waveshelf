@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import auth, backup, config, db, dedupe, edits, flags, images, loudness, lyrics, mixes, releases, metadata, podcast_sources, podcasts, scanner
+from . import artists as artist_merge, auth, backup, config, db, dedupe, edits, flags, images, loudness, lyrics, mixes, releases, metadata, podcast_sources, podcasts, scanner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -66,7 +66,8 @@ async def lifespan(_app):
     db.init()
     log.info("Music folders: %s | data: %s | ffmpeg: %s", config.MUSIC_DIRS, config.DATA_DIR, FFMPEG or "not found")
     metadata.start()
-    threading.Thread(target=podcasts.trim_all, daemon=True).start()  # apply the episode limit to existing shows
+    threading.Thread(target=podcasts.trim_all, daemon=True).start()
+    threading.Thread(target=artist_merge.run, daemon=True).start()  # merge artist spellings already in the library  # apply the episode limit to existing shows
     scanner.after_scan.append(flags.tidy)
     scanner.after_scan.append(loudness.start)
     scanner.after_scan.append(mixes.forget)

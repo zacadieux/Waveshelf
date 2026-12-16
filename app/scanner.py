@@ -7,7 +7,7 @@ import time
 
 import mutagen
 
-from . import cleanup, config, db, dedupe, edits, filenames, loudness
+from . import artists, cleanup, config, db, dedupe, edits, filenames, loudness
 
 log = logging.getLogger("waveshelf.scanner")
 
@@ -257,6 +257,7 @@ def _process_dir(conn, directory, files, existing, caches, full, root=None):
             "Various Artists" if not m["album_from_folder"] and len(by_album.get(m["album"], ())) > 1
             else m["artist"])
         artist_id = _artist_id(conn, m["artist"], caches["artist"])
+        m["credit"] = artists.credit_for(conn, artist_id, m["artist"], m["credit"])  # 'X & Y' merged into X
         album_artist_id = _artist_id(conn, album_artist, caches["artist"])
         album_id = _album_id(conn, m["album"], album_artist, album_artist_id, m["year"], caches["album"])
         st = stats[path]
@@ -357,6 +358,7 @@ def scan(full: bool = False) -> None:
                         conn.commit()
 
             edits.reapply(conn)  # hand-edited details win over the file's tags
+            artists.consolidate(conn)  # one entry per artist: merge spellings and collaborations
             # Remove tracks whose files are gone (only under folders that are currently reachable).
             gone = [t for p, t in existing.items() if p not in seen
                     and any(p.startswith(r + os.sep) for r in available_roots)]

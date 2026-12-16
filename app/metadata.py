@@ -1020,6 +1020,11 @@ def run_once(retry_failed=False):
                     status["not_found"] += 1
     finally:
         status.update(running=False, phase="", current="", finished=int(time.time()))
+        try:
+            from . import artists
+            artists.run()  # names from online sources can spell an artist differently
+        except Exception:
+            log.exception("Merging artist spellings failed")
         _run_lock.release()
 
 

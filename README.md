@@ -42,6 +42,11 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - Downloads are polite too: one at a time from each host, at least 5 seconds apart, at most 60 an hour per host, and capped at 2 MB/s each (`PODCAST_DOWNLOAD_KBPS`). A host that answers "slow down" rests before its next download, and auto-downloads retry by themselves
 - Episodes can be downloaded to the server so they keep working if the feed removes them. A downloaded episode is deleted a week after everyone subscribed has finished it (`PODCAST_KEEP_DAYS`)
 
+**One entry per artist**
+- Spellings of the same artist ("Joyner Lucas", "JOYNER LUCAS", "joyner lucas", "Beyonce"/"Beyoncé") are merged into one, keeping the best-written name (one confirmed online, then normal capitalisation)
+- Collaborations and features ("Joyner Lucas & Lil Baby", "… and Chris Brown", "… x Logic", "…, Will Smith", "… feat. Eminem") go under the lead artist when that artist also exists on their own; the songs keep showing the full credit. Duos and bands ("Simon & Garfunkel", "Mumford & Sons") stay as they are
+- Albums that were split between spellings are merged too. Runs after every scan and online lookup
+
 **Duplicate files are hidden**
 - After each scan, extra copies of a song are hidden: files named like another in the same folder plus "(1)", "(2)" or " - Copy" (the plain-named one is kept), byte-identical files, and the same song by the same artist with the same length in one album or as a loose download
 - The best copy stays (tagged over loose, lossless over MP3), and likes, playlists and history move to it. The same song on two real albums (album and greatest hits) stays twice
