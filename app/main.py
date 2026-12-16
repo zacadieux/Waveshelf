@@ -1,4 +1,5 @@
 """Waveshelf — self-hosted music & podcast streaming server."""
+import json
 import asyncio
 import hashlib
 import logging
@@ -16,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import auth, backup, config, db, dedupe, flags, images, loudness, lyrics, releases, metadata, podcast_sources, podcasts, scanner
+from . import auth, backup, config, db, dedupe, flags, images, loudness, lyrics, mixes, releases, metadata, podcast_sources, podcasts, scanner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -67,6 +68,7 @@ async def lifespan(_app):
     metadata.start()
     scanner.after_scan.append(flags.tidy)
     scanner.after_scan.append(loudness.start)
+    scanner.after_scan.append(mixes.forget)
     loudness.start()
     if config.SCAN_ON_START:
         threading.Thread(target=scanner.scan, daemon=True).start()
@@ -320,6 +322,7 @@ def home(user=Depends(current_user)):
                               "(SELECT COUNT(*) FROM artists WHERE id IN (SELECT artist_id FROM albums))").fetchone()
     return {"recent_albums": recent_albums, "random_albums": random_albums, "recent_plays": recent_plays,
             "top_tracks": top, "episodes": episodes, "new_releases": _releases_for(uid, 12),
+            "mixes": [{k: v for k, v in m.items() if k != "ids"} for m in mixes.build(conn, uid)],
             "counts": {"tracks": counts[0], "albums": counts[1], "artists": counts[2]}}
 
 
@@ -1066,6 +1069,71 @@ def metadata_status(user=Depends(admin_user)):
 class FlagIn(BaseModel):
     reason: str
     note: str | None = None
+
+
+# ------------------------------------------------------------------ pick up where you left off (any device)
+class QueueRef(BaseModel):
+    type: str
+    id: int
+
+
+class PlayStateIn(BaseModel):
+    device_id: str
+    device: str
+    items: list[QueueRef]
+    idx: int
+    pos: float = 0
+
+
+@app.put("/api/playstate")
+def save_playstate(body: PlayStateIn, user=Depends(current_user)):
+    items = [{"type": i.type, "id": i.id} for i in body.items if i.type in ("track", "episode")]
+    if not items:
+        return {"ok": True}
+    idx = max(0, min(body.idx, len(items) - 1))
+    lo = max(0, idx - 100)  # keep a little history and up to 400 songs ahead
+    data = {"items": items[lo:idx + 400], "idx": idx - lo, "pos": max(0.0, body.pos)}
+    with db.session() as conn:
+        conn.execute("INSERT OR REPLACE INTO playstate(user_id, device_id, device, data, updated) VALUES(?,?,?,?,?)",
+                     (user["id"], body.device_id[:64], body.device[:60], json.dumps(data), int(time.time())))
+    return {"ok": True}
+
+
+@app.get("/api/playstate")
+def load_playstate(user=Depends(current_user)):
+    with db.session() as conn:
+        row = conn.execute("SELECT * FROM playstate WHERE user_id=?", (user["id"],)).fetchone()
+        if not row:
+            return {"items": []}
+        data = json.loads(row["data"])
+        refs = data["items"]
+        t_ids = [r["id"] for r in refs if r["type"] == "track"]
+        e_ids = [r["id"] for r in refs if r["type"] == "episode"]
+        tracks = {t["id"]: t for t in rows(conn.execute(
+            TRACK_SQL + f" WHERE t.id IN ({','.join('?' * len(t_ids))})", (user["id"], *t_ids)))} if t_ids else {}
+        eps = {e["id"]: e for e in rows(conn.execute(
+            EPISODE_SQL + f" WHERE e.id IN ({','.join('?' * len(e_ids))})", (user["id"], *e_ids)))} if e_ids else {}
+    items, idx = [], 0
+    for n, r in enumerate(refs):
+        found = (tracks if r["type"] == "track" else eps).get(r["id"])
+        if n == data["idx"]:
+            idx = len(items) if found else max(0, len(items) - 1)
+        if found:
+            items.append({"type": r["type"], **found})
+    return {"items": items, "idx": idx, "pos": data.get("pos", 0) if refs[data["idx"]]["id"] in (tracks if refs[data["idx"]]["type"] == "track" else eps) else 0,
+            "device_id": row["device_id"], "device": row["device"], "updated": row["updated"]}
+
+
+# ------------------------------------------------------------------ made-for-you mixes
+@app.get("/api/mixes/{key}")
+def get_mix(key: str, user=Depends(current_user)):
+    with db.session() as conn:
+        mix = next((m for m in mixes.build(conn, user["id"]) if m["key"] == key), None)
+        if not mix:
+            raise HTTPException(404, "That mix isn't available today")
+        found = {t["id"]: t for t in rows(conn.execute(
+            TRACK_SQL + f" WHERE t.id IN ({','.join('?' * len(mix['ids']))})", (user["id"], *mix["ids"])))}
+    return {**{k: v for k, v in mix.items() if k != "ids"}, "tracks": [found[i] for i in mix["ids"] if i in found]}
 
 
 # ------------------------------------------------------------------ listening stats

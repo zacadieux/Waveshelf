@@ -53,6 +53,8 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - Setting: `FLAG_FILE` (where the list is written)
 
 **Player**
+- **Made for you** on Home, rebuilt every day from your own listening: up to three **Daily Mixes** (one of your most-played artists plus artists in the same genres, favouring songs you play and like), **Rediscover** (songs you played a lot but haven't heard in two months) and **Fresh finds** (new songs you haven't played yet). Each stays the same all day
+- **Pick up where you left off**: your queue and position are saved as you listen, and opening Waveshelf on another device offers to resume right where you stopped (the song, the spot in it, and what comes next). A tab that's just sitting open never overwrites another device's place
 - **Lyrics** (microphone button): timed lyrics scroll along with the song with the current line highlighted, and clicking a line jumps there. They come from a `.lrc` file next to the song, lyrics stored in the file, or [LRCLIB](https://lrclib.net) (looked up only when you open them, paced, matched on the song's length, and saved). `LYRICS_ONLINE=false` keeps it to your own files
 - **Listening stats** (Library → Your stats): minutes listened, plays, top artists, songs, albums and genres, and when you listen by hour and weekday, for the last 4 weeks, the past year or all time
 - **Sleep timer** (moon button): stop after 15, 30, 45 or 60 minutes, or at the end of the current song or episode, fading out gently. In the Android app it runs natively, so it works with the screen off

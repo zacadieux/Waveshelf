@@ -363,6 +363,9 @@ def init() -> None:
             "track_id" not in conn.execute("SELECT sql FROM sqlite_master WHERE name='idx_plays_user'").fetchone()[0]:
         conn.execute("DROP INDEX idx_plays_user")
     conn.executescript(INDEXES)
+    conn.execute("""CREATE TABLE IF NOT EXISTS playstate (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        device_id TEXT, device TEXT, data TEXT NOT NULL, updated INTEGER NOT NULL)""")
     from . import dedupe, flags, lyrics, releases  # (imported here: they import this module)
     dedupe.init(conn)
     lyrics.init(conn)

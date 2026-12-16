@@ -620,8 +620,78 @@ function persistQueue() {
   store.set('queue', { queue: P.queue.slice(0, 1000), idx: P.idx, pos: curTime(), shuffle: P.shuffle, repeat: P.repeat,
     offset: P.offset, transcoding: P.transcoding });
   if (NATIVE && audio.src) NATIVE.setNext(JSON.stringify(nativeNext()));
+  if (P.idx >= 0 && (P.idx !== stateSentIdx || P.queue.length !== stateSentLen)) stateDirty = true;
+  syncState();
 }
-window.addEventListener('pagehide', () => { persistQueue(); saveEpisodeProgress(true); });
+window.addEventListener('pagehide', () => { persistQueue(); syncState(true); saveEpisodeProgress(true); });
+
+// ------------------------------------------------------------------ pick up where you left off, on any device
+const DEVICE_ID = store.get('deviceId', null) || (() => {
+  const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  store.set('deviceId', id);
+  return id;
+})();
+function deviceName() {
+  if (NATIVE) return 'Android app';
+  const ua = navigator.userAgent;
+  const b = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'a browser';
+  const os = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iPhone' : /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';
+  return os ? `${b} on ${os}` : b;
+}
+// Only this device's own listening is sent (a tab that's just open doesn't overwrite another device's place).
+let stateTimer = null, stateLast = 0, stateDirty = false, stateSentIdx = -1, stateSentLen = 0;
+function syncState(now = false) {
+  clearTimeout(stateTimer);
+  if (P.idx < 0 || !P.queue.length || !S.me || !stateDirty) return;
+  const send = () => {
+    stateDirty = false; stateSentIdx = P.idx; stateSentLen = P.queue.length;
+    stateLast = Date.now();
+    store.set('stateSaved', Math.floor(stateLast / 1000));
+    fetch('/api/playstate', {
+      method: 'PUT', keepalive: true, credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device_id: DEVICE_ID, device: deviceName(), idx: P.idx, pos: curTime(),
+        items: P.queue.slice(0, 1000).map(i => ({ type: i.type, id: i.id })) }),
+    }).catch(() => { });
+  };
+  const wait = 15000 - (Date.now() - stateLast);
+  if (now || wait <= 0) send(); else stateTimer = setTimeout(send, wait);
+}
+audio.addEventListener('pause', () => { if (P.idx >= 0 && audio.src) { stateDirty = true; syncState(true); } });
+audio.addEventListener('timeupdate', () => { if (!audio.paused) { stateDirty = true; if (Date.now() - stateLast > 15000) syncState(); } });
+function timeAgo(sec) {
+  const s = Date.now() / 1000 - sec;
+  if (s < 90) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return plural(Math.round(s / 3600), 'hour') + ' ago';
+  return plural(Math.round(s / 86400), 'day') + ' ago';
+}
+async function resumeCard() {
+  if (!audio.paused) return '';
+  let r;
+  try { r = await api('/playstate', { quiet: true }); } catch { return ''; }
+  if (!r.items?.length || r.device_id === DEVICE_ID) return '';
+  if (r.updated <= store.get('stateSaved', 0) || r.updated <= store.get('resumeDismissed', 0)) return '';
+  S.remote = r;
+  const it = r.items[r.idx];
+  const item = it.type === 'track' ? trackItem(it) : episodeItem(it);
+  return `<div class="resume-card"><img src="${esc(sized(item.cover, 128))}" alt="">
+    <div class="resume-text"><b>Pick up where you left off</b><span class="ellipsis">${esc(item.title)} · ${esc(item.sub || '')}</span>
+      <small class="muted">${r.pos > 5 ? `At ${fmt(r.pos)} on` : 'On'} ${esc(r.device)}, ${timeAgo(r.updated)}</small></div>
+    <button class="btn primary" data-act="resume-remote">${ICON.play} Resume</button>
+    <button class="icon-btn" data-act="resume-dismiss" title="Not now">✕</button></div>`;
+}
+function resumeRemote() {
+  const r = S.remote;
+  if (!r) return;
+  store.set('resumeDismissed', r.updated);
+  P.queue = r.items.map(i => i.type === 'track' ? trackItem(i) : episodeItem(i));
+  P.unshuffled = null;
+  P.idx = r.idx;
+  P.resumeAt = r.pos || 0;
+  loadAt(P.idx, { startAt: P.resumeAt });
+  document.querySelector('.resume-card')?.remove();
+  toast(`Picked up from ${r.device}`);
+}
 function restoreQueue() {
   const q = store.get('queue', null);
   if (!q || !q.queue?.length) return;
@@ -1034,6 +1104,9 @@ document.addEventListener('click', async e => {
       if (a === 'list-to-playlist') { return addToPlaylistModal(S.lists[act.dataset.list].items.map(x => x.id)); }
       if (a === 'new-playlist') { const p = await createPlaylist(); if (p) location.hash = `#/playlist/${p.id}`; return; }
       if (a === 'release') { return openRelease(act.dataset.id); }
+      if (a === 'play-mix') { return playMix(act.dataset.key); }
+      if (a === 'resume-remote') { return resumeRemote(); }
+      if (a === 'resume-dismiss') { store.set('resumeDismissed', S.remote?.updated || 0); act.closest('.resume-card').remove(); return; }
       if (a === 'releases-check') { await api('/releases/check', { method: 'POST' }); toast('Checking your artists for new music…'); setTimeout(route, 1500); return; }
       if (a === 'releases-unhide') { const r = await api('/releases/hidden', { method: 'DELETE' }); toast(r.restored ? `${plural(r.restored, 'release')} shown again` : 'Nothing was hidden'); return route(); }
       if (a === 'ep-play') { return playItems(S.lists[act.dataset.list].items); }
@@ -1088,6 +1161,22 @@ document.addEventListener('drop', async e => {
 });
 
 // ------------------------------------------------------------------ views
+// ------------------------------------------------------------------ made-for-you mixes
+function mixArt(m) {
+  const c = m.covers.length >= 4 ? m.covers.slice(0, 4) : m.covers.length ? [...Array(4)].map((_, i) => m.covers[i % m.covers.length]) : [];
+  return `<div class="mix-art">${c.map(id => `<img src="${coverUrl.album(id, 128)}" alt="" loading="lazy">`).join('')}<span class="mix-name">${esc(m.title)}</span></div>`;
+}
+function mixRow(list) {
+  if (!list || !list.length) return '';
+  return `<h2 class="sec">Made for you</h2><div class="grid">${list.map(m => `<div class="card mix-card" data-href="#/mix/${m.key}">
+    <div class="art">${mixArt(m)}<button class="fab hover-play" data-act="play-mix" data-key="${m.key}" title="Play">${ICON.play}</button></div>
+    <div class="t ellipsis">${esc(m.title)}</div><div class="s"><span class="ellipsis">${esc(m.subtitle)}</span></div></div>`).join('')}</div>`;
+}
+async function playMix(key, shuffle = false) {
+  const m = await api(`/mixes/${key}`);
+  if (!m.tracks.length) return toast('This mix is empty right now', true);
+  playItems(m.tracks.map(trackItem), shuffle ? Math.floor(Math.random() * m.tracks.length) : 0);
+}
 function relRow(list) {
   if (!list || !list.length) return '';
   S.releases = list;
@@ -1110,6 +1199,15 @@ function barChart(values, labels, highlight) {
     <div class="bar-labels" style="--n:${values.length}">${labels.map((l, i) => `<span>${values.length > 12 && i % 3 ? '' : l}</span>`).join('')}</div>`;
 }
 const views = {
+  async mix(params, key) {
+    const m = await api(`/mixes/${key}`);
+    setGradient('#2b2418');
+    const id = registerList(m.tracks.map(trackItem));
+    const mins = Math.round(m.tracks.reduce((s, t) => s + (t.duration || 0), 0) / 60);
+    return `${hero(`<div class="sleeve-art mix-sleeve">${mixArt(m)}</div>`, m.title,
+      `<p class="meta">${esc(m.subtitle)}</p><p class="meta-sub">Made for you, new every day · ${plural(m.tracks.length, 'song')}, ${mins} min</p>`)}
+      ${listActions(id)}${trackList(m.tracks, { id })}`;
+  },
   async stats(params) {
     setGradient('#2a2016');
     const days = +(params.get('range') ?? 28);
@@ -1176,7 +1274,7 @@ const views = {
   },
   async home() {
     setGradient('#1d3b33');
-    const d = await api('/home');
+    const [d, resume] = await Promise.all([api('/home'), resumeCard()]);
     const hour = new Date().getHours();
     const greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
     if (!d.counts.tracks && !d.episodes.length) {
@@ -1186,8 +1284,9 @@ const views = {
     const quick = [`<a href="#/liked"><span class="liked-art">♥</span>Liked Songs</a>`,
       ...S.playlists.slice(0, 5).map(p => `<a href="#/playlist/${p.id}"><img src="/api/covers/playlist/${p.id}?v=${p.updated}-${p.track_count}&s=128" alt="">${esc(p.name)}</a>`)];
     const topId = d.top_tracks.length ? registerList(d.top_tracks.map(trackItem)) : null;
-    return `<h1 class="page greet">${greet}, ${esc(S.me.username)}</h1>
+    return `<h1 class="page greet">${greet}, ${esc(S.me.username)}</h1>${resume}
       <div class="quick">${quick.join('')}<a href="#" data-act="new-playlist" class="quick-new"><span class="liked-art">+</span>New playlist</a></div>
+      ${mixRow(d.mixes)}
       ${relRow(d.new_releases)}
       ${d.recent_plays.length ? `<h2 class="sec">Recently played</h2><div class="grid">${uniqueAlbums(d.recent_plays).slice(0, 8).map(t => albumCard({ id: t.album_id, title: t.album }, t.album_artist)).join('')}</div>` : ''}
       ${d.episodes.length ? `<h2 class="sec">New episodes <a href="#/podcasts">Show all</a></h2><div class="episodes">${d.episodes.slice(0, 4).map(e => episodeRow(e, { showPodcast: true, compact: true })).join('')}</div>` : ''}
