@@ -324,6 +324,55 @@ function playNext(items) {
   renderQueue(); persistQueue();
   toast(items.length > 1 ? `${items.length} songs will play next` : 'Playing next');
 }
+// ------------------------------------------------------------------ swipe a song (or episode) right to add it to the queue
+const SWIPE_ADD = 90;          // px past which letting go adds it
+let swipe = null, swipeEnded = 0, swipedRow = null;
+function swipeItem(row) {
+  if (row.classList.contains('tr')) return S.lists[row.dataset.list]?.items[+row.dataset.i] || null;
+  const listId = row.querySelector('[data-list]')?.dataset.list;
+  return S.lists[listId]?.items.find(x => String(x.id) === row.dataset.ep) || null;
+}
+document.addEventListener('pointerdown', e => {
+  if (e.pointerType !== 'touch' || e.isPrimary === false) return;
+  const row = e.target.closest('#view .tr, #view .ep, #search-results .tr');
+  if (!row || e.target.closest('input, select, textarea, .ep-actions')) return;
+  swipe = { row, id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, on: false, ready: false };
+}, { passive: true });
+document.addEventListener('pointermove', e => {
+  if (!swipe || e.pointerId !== swipe.id) return;
+  const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+  if (!swipe.on) {
+    if (Math.abs(dy) > 12 || dx < -12) { swipe = null; return; }    // scrolling, or swiping the other way
+    if (dx < 14 || dx < Math.abs(dy) * 1.6) return;
+    swipe.on = true;
+    swipe.row.classList.add('swiping');
+  }
+  swipe.dx = Math.max(0, Math.min(dx - 14, swipe.row.offsetWidth * 0.55));
+  swipe.row.style.setProperty('--sw', swipe.dx + 'px');
+  const ready = swipe.dx >= SWIPE_ADD;
+  if (ready !== swipe.ready) { swipe.ready = ready; swipe.row.classList.toggle('sw-ready', ready); if (ready) navigator.vibrate?.(12); }
+}, { passive: true });
+function endSwipe(e) {
+  if (!swipe || e.pointerId !== swipe.id) return;
+  const { row, on, ready } = swipe;
+  swipe = null;
+  if (!on) return;
+  swipeEnded = Date.now(); swipedRow = row;
+  row.classList.add('sw-return'); row.classList.remove('sw-ready');
+  row.style.setProperty('--sw', '0px');
+  setTimeout(() => row.classList.remove('swiping', 'sw-return'), 220);
+  if (ready && e.type === 'pointerup') {
+    const it = swipeItem(row);
+    if (it) addToQueue([it]);
+  }
+}
+document.addEventListener('pointerup', endSwipe);
+document.addEventListener('pointercancel', endSwipe);
+// the tap that ends a swipe must not also play the song
+document.addEventListener('click', e => {
+  if (swipedRow && Date.now() - swipeEnded < 350 && swipedRow.contains(e.target)) { e.stopPropagation(); e.preventDefault(); }
+}, true);
+
 function addToQueue(items) {
   if (P.idx < 0) return playItems(items);
   P.queue.push(...items);
@@ -444,9 +493,30 @@ $('#np-flag').onclick = () => { const it = cur(); if (it?.type === 'track') flag
 $('#sh-flag').onclick = () => { const it = cur(); if (it?.type === 'track') flagModal(it); };
 const isPhone = () => matchMedia('(max-width: 860px)').matches;
 const goAlbum = () => { const it = cur(); if (it) location.hash = it.type === 'track' ? `#/album/${it.album_id}` : `#/podcast/${it.podcast_id}`; };
-const goArtist = () => { const it = cur(); if (it) location.hash = it.type === 'track' ? `#/artist/${it.artist_id}` : `#/podcast/${it.podcast_id}`; };
 $('#np-title').onclick = () => (isPhone() ? openSheet() : goAlbum());
-$('#np-sub').onclick = () => (isPhone() ? openSheet() : goArtist());
+$('#np-sub').onclick = e => (isPhone() ? openSheet() : artistMenu(e.currentTarget));
+// Artist line in the player: choose the artist or the album that's playing (or the show, for an episode).
+function artistMenu(el, fromSheet = false) {
+  const it = cur();
+  if (!it) return;
+  const go = hash => {
+    if (fromSheet && history.state?.sheet) {
+      // closing the view steps back in history first; navigate once that step has happened
+      addEventListener('popstate', () => setTimeout(() => { location.hash = hash; }), { once: true });
+      closeSheet();
+    } else {
+      if (fromSheet) closeSheet();
+      location.hash = hash;
+    }
+  };
+  const entries = it.type === 'track'
+    ? [{ label: `Go to artist · ${it.sub}`, fn: () => go(`#/artist/${it.artist_id}`) },
+       { label: `Go to album · ${it.album}`, fn: () => go(`#/album/${it.album_id}`) }]
+    : [{ label: `Go to podcast · ${it.sub}`, fn: () => go(`#/podcast/${it.podcast_id}`) }];
+  const r = el.getBoundingClientRect();
+  showMenu(r.left, fromSheet ? r.bottom + 6 : r.top - (entries.length * 40 + 18), entries);
+  $('#menu').classList.add('artist-menu');
+}
 $('.disc').onclick = () => openSheet();
 
 // ------------------------------------------------------------------ now playing (turntable view)
@@ -569,7 +639,7 @@ sheet.addEventListener('click', e => {
 });
 $('#sh-close').onclick = () => closeSheet();
 $('#sh-title').onclick = () => { closeSheet(); goAlbum(); };
-$('#sh-sub').onclick = () => { closeSheet(); goArtist(); };
+$('#sh-sub').onclick = e => artistMenu(e.currentTarget, true);
 $('#sh-like').onclick = () => { const it = cur(); if (it?.type === 'track') toggleLike(it.id); };
 let shSeeking = false;
 shSeek.addEventListener('input', () => { shSeeking = true; setRangeFill(shSeek); $('#sh-cur').textContent = fmt(shSeek.value / 1000 * curDuration()); });
@@ -831,7 +901,7 @@ function showMenu(x, y, entries) {
   m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
   m.onclick = e => { const b = e.target.closest('[data-mi]'); if (b) { hideMenu(); entries[+b.dataset.mi].fn(); } };
 }
-function hideMenu() { $('#menu').classList.add('hidden'); }
+function hideMenu() { $('#menu').classList.add('hidden'); $('#menu').classList.remove('artist-menu'); }
 document.addEventListener('mousedown', e => { if (!e.target.closest('#menu')) hideMenu(); });
 window.addEventListener('resize', hideMenu);
 

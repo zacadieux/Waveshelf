@@ -587,3 +587,17 @@ body.playing .play-btn.big .i-pause { display: block; }
 @media (max-width: 520px) { .ed-grid { gap: 10px; } .ed-field:nth-of-type(3), .ed-field:nth-of-type(4) { grid-column: 1 / -1; } }
 .flag-btns { display: flex; gap: 6px; }
 .ep-limit { font-size: 13px; margin: -10px 0 14px; }
+
+/* ---------------------------------------------------------------- swipe right to add to queue */
+#view .tr, #view .ep, #search-results .tr { touch-action: pan-y; }
+.tracks, .episodes, #view { overflow-x: clip; }
+.tr.swiping, .ep.swiping { content-visibility: visible; contain: none; overflow: visible; position: relative; transform: translateX(var(--sw, 0px)); z-index: 1; background: var(--panel); }
+.tr.sw-return, .ep.sw-return { transition: transform .2s ease-out; }
+.tr.swiping::before, .ep.swiping::before {
+  content: "＋ Add to queue"; position: absolute; top: 0; bottom: 0; right: 100%; width: var(--sw, 0px); overflow: hidden;
+  display: flex; align-items: center; padding-left: 16px; white-space: nowrap; font-weight: 700; font-size: 14px;
+  color: var(--dust); background: var(--raised); border-radius: 10px 0 0 10px; transition: background .15s, color .15s; }
+.tr.sw-ready::before, .ep.sw-ready::before { background: var(--brass); color: var(--walnut); }
+@media (prefers-reduced-motion: reduce) { .tr.sw-return, .ep.sw-return { transition: none; } }
+#menu.artist-menu button { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#np-sub, #sh-sub { cursor: pointer; }
