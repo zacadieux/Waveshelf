@@ -256,6 +256,7 @@ def search_score(query, name, *others) -> int:
 
 def _prepare(conn):
     conn.create_function("ws_score", -1, search_score, deterministic=True)
+    conn.create_function("ws_fold", 1, fold, deterministic=True)
     return conn
 
 
@@ -395,7 +396,8 @@ def init() -> None:
         user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
         device_id TEXT, device TEXT, data TEXT NOT NULL, updated INTEGER NOT NULL)""")
     _strip_upload_tags(conn)
-    from . import dedupe, edits, flags, lyrics, releases  # (imported here: they import this module)
+    from . import dedupe, edits, flags, lyrics, releases, smart  # (imported here: they import this module)
+    smart.init(conn)
     dedupe.init(conn)
     edits.init(conn)
     lyrics.init(conn)

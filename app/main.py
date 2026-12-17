@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import artists as artist_merge, auth, backup, config, db, dedupe, edits, flags, images, loudness, lyrics, mixes, releases, metadata, podcast_sources, podcasts, scanner
+from . import artists as artist_merge, auth, backup, config, db, dedupe, edits, flags, images, loudness, lyrics, mixes, releases, metadata, playlist_files, podcast_sources, podcasts, scanner, smart
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -533,13 +533,27 @@ def podcast_cover(podcast_id: int, user=Depends(current_user)):
 
 @app.get("/api/covers/playlist/{playlist_id}")
 def playlist_cover(playlist_id: int, s: int | None = None, user=Depends(current_user)):
+    covers: list[str] = []
     with db.session() as conn:
-        p = conn.execute("SELECT name FROM playlists WHERE id=? AND user_id=?", (playlist_id, user["id"])).fetchone()
-        first = conn.execute("SELECT al.cover_path FROM playlist_tracks pt JOIN tracks t ON t.id=pt.track_id "
-                             "JOIN albums al ON al.id=t.album_id WHERE pt.playlist_id=? AND al.cover_path IS NOT NULL "
-                             "ORDER BY pt.position LIMIT 1", (playlist_id,)).fetchone()
-    if first and os.path.exists(first["cover_path"]):
-        return _cover_file(first["cover_path"], s)
+        p = conn.execute("SELECT * FROM playlists WHERE id=? AND user_id=?", (playlist_id, user["id"])).fetchone()
+        if p:
+            ids = _playlist_track_ids(conn, p, user["id"])[:400]
+            for i in range(0, len(ids), 200):
+                chunk = ids[i:i + 200]
+                got = dict(conn.execute("SELECT t.id, al.cover_path FROM tracks t JOIN albums al ON al.id=t.album_id "
+                                        f"WHERE t.id IN ({','.join('?' * len(chunk))}) AND al.cover_path IS NOT NULL", chunk).fetchall())
+                for tid in chunk:
+                    c = got.get(tid)
+                    if c and c not in covers and os.path.exists(c):
+                        covers.append(c)
+                if len(covers) >= 4:
+                    break
+    if len(covers) >= 4 and s != 0:
+        tile = images.mosaic(covers, images.pick_size(s))
+        if tile:
+            return FileResponse(tile, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
+    if covers:
+        return _cover_file(covers[0], s)
     return placeholder_svg(p["name"] if p else "Playlist", f"pl{playlist_id}")
 
 
@@ -568,14 +582,25 @@ def unlike(track_id: int, user=Depends(current_user)):
 # ---------------------------------------------------------------- playlists
 class PlaylistIn(BaseModel):
     name: str
+    rules: dict | None = None  # set for a smart playlist
+
+
+class RulesIn(BaseModel):
+    rules: dict
 
 
 class TrackIds(BaseModel):
     track_ids: list[int]
+    allow_duplicates: bool = False
 
 
 class EntryOrder(BaseModel):
     entry_ids: list[int]
+
+
+class PlaylistFileIn(BaseModel):
+    text: str
+    name: str | None = None
 
 
 def _own_playlist(conn, pid, uid):
@@ -585,42 +610,129 @@ def _own_playlist(conn, pid, uid):
     return p
 
 
+def _clean_rules(rules) -> dict:
+    try:
+        return smart.clean(rules)
+    except smart.RuleError as exc:
+        raise HTTPException(400, str(exc))
+
+
+def _playlist_track_ids(conn, p, uid) -> list[int]:
+    rules = smart.load(p)
+    if rules:
+        try:
+            return smart.track_ids(conn, rules, uid)
+        except smart.RuleError:
+            return []
+    return [r[0] for r in conn.execute("SELECT track_id FROM playlist_tracks WHERE playlist_id=? ORDER BY position", (p["id"],))]
+
+
+def _tracks_by_ids(conn, ids: list[int], uid) -> list[dict]:
+    """Full track rows for `ids`, in the same order (SQLite caps query parameters, so fetch in chunks)."""
+    found = {}
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        for r in rows(conn.execute(TRACK_SQL + f" WHERE t.id IN ({','.join('?' * len(chunk))})", (uid, *chunk))):
+            found[r["id"]] = r
+    return [found[i] for i in ids if i in found]
+
+
 @app.get("/api/playlists")
 def playlists(user=Depends(current_user)):
     with db.session() as conn:
-        return rows(conn.execute(
-            "SELECT p.id, p.name, p.updated, COUNT(pt.id) AS track_count FROM playlists p "
+        out = rows(conn.execute(
+            "SELECT p.id, p.name, p.updated, p.rules, COUNT(pt.id) AS track_count FROM playlists p "
             "LEFT JOIN playlist_tracks pt ON pt.playlist_id=p.id WHERE p.user_id=? GROUP BY p.id "
             "ORDER BY p.updated DESC", (user["id"],)))
+        for p in out:
+            p["smart"] = bool(p.pop("rules"))
+            if p["smart"]:
+                p["track_count"] = len(_playlist_track_ids(conn, conn.execute(
+                    "SELECT * FROM playlists WHERE id=?", (p["id"],)).fetchone(), user["id"]))
+        return out
 
 
 @app.post("/api/playlists")
 def create_playlist(body: PlaylistIn, user=Depends(current_user)):
-    name = body.name.strip() or "New playlist"
+    name = body.name.strip()[:200] or ("Smart playlist" if body.rules else "New playlist")
+    rules = json.dumps(_clean_rules(body.rules)) if body.rules is not None else None
     now = int(time.time())
     with db.session() as conn:
-        pid = conn.execute("INSERT INTO playlists(user_id,name,created,updated) VALUES(?,?,?,?)",
-                           (user["id"], name, now, now)).lastrowid
-    return {"id": pid, "name": name}
+        pid = conn.execute("INSERT INTO playlists(user_id,name,created,updated,rules) VALUES(?,?,?,?,?)",
+                           (user["id"], name, now, now, rules)).lastrowid
+    return {"id": pid, "name": name, "smart": bool(rules)}
+
+
+@app.get("/api/smart/options")
+def smart_options(user=Depends(current_user)):
+    with db.session() as conn:
+        genres = [r[0] for r in conn.execute(
+            "SELECT g FROM (SELECT COALESCE(t.genre, al.genre) AS g, COUNT(*) AS n FROM tracks t JOIN albums al ON al.id=t.album_id "
+            "GROUP BY g) WHERE g IS NOT NULL AND g<>'' ORDER BY n DESC LIMIT 40")]
+    return {**smart.describe(), "genres": genres}
+
+
+@app.post("/api/smart/preview")
+def smart_preview(body: RulesIn, user=Depends(current_user)):
+    rules = _clean_rules(body.rules)
+    with db.session() as conn:
+        ids = smart.track_ids(conn, rules, user["id"])
+        sample = _tracks_by_ids(conn, ids[:6], user["id"])
+        total = 0.0
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            total += conn.execute(f"SELECT COALESCE(SUM(duration),0) FROM tracks WHERE id IN ({','.join('?' * len(chunk))})",
+                                  chunk).fetchone()[0]
+    return {"count": len(ids), "duration": total, "sample": sample}
 
 
 @app.get("/api/playlists/{pid}")
 def get_playlist(pid: int, user=Depends(current_user)):
     with db.session() as conn:
         p = _own_playlist(conn, pid, user["id"])
-        items = rows(conn.execute(
-            TRACK_SQL.replace("SELECT t.id,", "SELECT pt.id AS entry_id, t.id,") +
-            " JOIN playlist_tracks pt ON pt.track_id=t.id WHERE pt.playlist_id=? ORDER BY pt.position",
-            (user["id"], pid)))
-    return {"id": p["id"], "name": p["name"], "tracks": items}
+        rules = smart.load(p)
+        if rules:
+            items = _tracks_by_ids(conn, _playlist_track_ids(conn, p, user["id"]), user["id"])
+        else:
+            items = rows(conn.execute(
+                TRACK_SQL.replace("SELECT t.id,", "SELECT pt.id AS entry_id, t.id,") +
+                " JOIN playlist_tracks pt ON pt.track_id=t.id WHERE pt.playlist_id=? ORDER BY pt.position",
+                (user["id"], pid)))
+    return {"id": p["id"], "name": p["name"], "updated": p["updated"], "smart": bool(rules), "rules": rules, "tracks": items}
 
 
 @app.patch("/api/playlists/{pid}")
 def rename_playlist(pid: int, body: PlaylistIn, user=Depends(current_user)):
     with db.session() as conn:
         _own_playlist(conn, pid, user["id"])
-        conn.execute("UPDATE playlists SET name=?, updated=? WHERE id=?", (body.name.strip() or "Playlist", int(time.time()), pid))
+        conn.execute("UPDATE playlists SET name=?, updated=? WHERE id=?", (body.name.strip()[:200] or "Playlist", int(time.time()), pid))
     return {"ok": True}
+
+
+@app.put("/api/playlists/{pid}/rules")
+def set_playlist_rules(pid: int, body: RulesIn, user=Depends(current_user)):
+    rules = _clean_rules(body.rules)
+    with db.session() as conn:
+        p = _own_playlist(conn, pid, user["id"])
+        if not smart.load(p):
+            raise HTTPException(400, "This is a regular playlist. Make a smart playlist to use rules.")
+        conn.execute("UPDATE playlists SET rules=?, updated=? WHERE id=?", (json.dumps(rules), int(time.time()), pid))
+    return {"ok": True}
+
+
+@app.post("/api/playlists/{pid}/copy")
+def copy_playlist(pid: int, user=Depends(current_user)):
+    """Save what a (smart) playlist holds right now as an ordinary playlist you can edit by hand."""
+    now = int(time.time())
+    with db.session() as conn:
+        p = _own_playlist(conn, pid, user["id"])
+        ids = _playlist_track_ids(conn, p, user["id"])
+        name = f"{p['name']} (copy)"
+        new = conn.execute("INSERT INTO playlists(user_id,name,created,updated) VALUES(?,?,?,?)",
+                           (user["id"], name, now, now)).lastrowid
+        conn.executemany("INSERT INTO playlist_tracks(playlist_id,track_id,position,added_at) VALUES(?,?,?,?)",
+                         [(new, tid, i, now) for i, tid in enumerate(ids)])
+    return {"id": new, "name": name}
 
 
 @app.delete("/api/playlists/{pid}")
@@ -635,14 +747,25 @@ def delete_playlist(pid: int, user=Depends(current_user)):
 def add_to_playlist(pid: int, body: TrackIds, user=Depends(current_user)):
     now = int(time.time())
     with db.session() as conn:
-        _own_playlist(conn, pid, user["id"])
+        p = _own_playlist(conn, pid, user["id"])
+        if smart.load(p):
+            raise HTTPException(400, "Smart playlists fill themselves from their rules. Copy it to a regular playlist to add songs by hand.")
+        wanted = list(dict.fromkeys(body.track_ids))  # same song twice in one request -> once
+        known = set()
+        for i in range(0, len(wanted), 500):
+            chunk = wanted[i:i + 500]
+            known |= {r[0] for r in conn.execute(f"SELECT id FROM tracks WHERE id IN ({','.join('?' * len(chunk))})", chunk)}
+        wanted = [t for t in wanted if t in known]
+        present = {r[0] for r in conn.execute("SELECT track_id FROM playlist_tracks WHERE playlist_id=?", (pid,))}
+        dupes = [t for t in wanted if t in present]
+        if not body.allow_duplicates:
+            wanted = [t for t in wanted if t not in present]
         pos = conn.execute("SELECT COALESCE(MAX(position), -1) FROM playlist_tracks WHERE playlist_id=?", (pid,)).fetchone()[0]
-        for tid in body.track_ids:
-            pos += 1
-            conn.execute("INSERT INTO playlist_tracks(playlist_id,track_id,position,added_at) VALUES(?,?,?,?)",
-                         (pid, tid, pos, now))
-        conn.execute("UPDATE playlists SET updated=? WHERE id=?", (now, pid))
-    return {"ok": True, "added": len(body.track_ids)}
+        conn.executemany("INSERT INTO playlist_tracks(playlist_id,track_id,position,added_at) VALUES(?,?,?,?)",
+                         [(pid, tid, pos + 1 + i, now) for i, tid in enumerate(wanted)])
+        if wanted:
+            conn.execute("UPDATE playlists SET updated=? WHERE id=?", (now, pid))
+    return {"ok": True, "added": len(wanted), "duplicates": len(dupes), "name": p["name"]}
 
 
 @app.delete("/api/playlists/{pid}/entries/{entry_id}")
@@ -660,7 +783,53 @@ def reorder_playlist(pid: int, body: EntryOrder, user=Depends(current_user)):
         _own_playlist(conn, pid, user["id"])
         for i, eid in enumerate(body.entry_ids):
             conn.execute("UPDATE playlist_tracks SET position=? WHERE id=? AND playlist_id=?", (i, eid, pid))
+        conn.execute("UPDATE playlists SET updated=? WHERE id=?", (int(time.time()), pid))
     return {"ok": True}
+
+
+@app.get("/api/playlists/{pid}/export")
+def export_playlist(pid: int, user=Depends(current_user)):
+    with db.session() as conn:
+        p = _own_playlist(conn, pid, user["id"])
+        ids = _playlist_track_ids(conn, p, user["id"])
+        tracks = []
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            got = {r["id"]: dict(r) for r in conn.execute(
+                "SELECT t.id, t.path, t.title, t.duration, COALESCE(t.artist_credit, a.name) AS artist FROM tracks t "
+                f"JOIN artists a ON a.id=t.artist_id WHERE t.id IN ({','.join('?' * len(chunk))})", chunk)}
+            tracks += [got[t] for t in chunk if t in got]
+    from urllib.parse import quote
+    fname = re.sub(r'[^A-Za-z0-9 ._-]+', '', p["name"]).strip() or "playlist"
+    return Response(playlist_files.export(p["name"], tracks), media_type="audio/x-mpegurl",
+                    headers={"Content-Disposition": f"attachment; filename=\"{fname}.m3u8\"; filename*=UTF-8''{quote(p['name'])}.m3u8"})
+
+
+@app.post("/api/playlists/import")
+def import_playlist(body: PlaylistFileIn, user=Depends(current_user)):
+    if len(body.text.encode("utf-8", "ignore")) > playlist_files.MAX_BYTES:
+        raise HTTPException(413, "That playlist file is too big (2 MB at most).")
+    name_in_file, entries = playlist_files.parse(body.text)
+    if not entries:
+        raise HTTPException(400, "No songs found in that file. Waveshelf reads .m3u and .m3u8 playlists.")
+    now = int(time.time())
+    with db.session() as conn:
+        matcher = playlist_files.Matcher(conn)
+        ids, missing = [], []
+        for e in entries:
+            tid = matcher.match(e)
+            if tid:
+                ids.append(tid)
+            else:
+                missing.append(e.get("artist_title") or os.path.basename(e["path"].replace("\\", "/")))
+        if not ids:
+            raise HTTPException(400, f"None of the {len(entries)} songs in that file are in your library.")
+        name = (body.name or name_in_file or "Imported playlist").strip()[:200]
+        pid = conn.execute("INSERT INTO playlists(user_id,name,created,updated) VALUES(?,?,?,?)",
+                           (user["id"], name, now, now)).lastrowid
+        conn.executemany("INSERT INTO playlist_tracks(playlist_id,track_id,position,added_at) VALUES(?,?,?,?)",
+                         [(pid, tid, i, now) for i, tid in enumerate(ids)])
+    return {"id": pid, "name": name, "added": len(ids), "missing": missing[:100], "missing_count": len(missing)}
 
 
 # ---------------------------------------------------------------- podcasts
@@ -1429,9 +1598,19 @@ class Delivery:
         self.app = app
         self.gzip = GZipMiddleware(app, minimum_size=1024, compresslevel=5)
 
+    SECURITY = [(b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"same-origin"),
+                (b"x-frame-options", b"SAMEORIGIN"), (b"permissions-policy", b"camera=(), microphone=(), geolocation=()")]
+
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
+        outer = send
+
+        async def send(message):  # safer defaults on every response
+            if message["type"] == "http.response.start":
+                have = {k.lower() for k, _ in message.get("headers", [])}
+                message = {**message, "headers": list(message.get("headers", [])) + [h for h in self.SECURITY if h[0] not in have]}
+            await outer(message)
         path = scope.get("path", "")
         media = path.endswith("/stream") or path.startswith("/api/covers/") or path.startswith("/static/fonts/")
         target = self.app if media else self.gzip

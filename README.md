@@ -72,6 +72,12 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - **Listening stats** (Library → Your stats): minutes listened, plays, top artists, songs, albums and genres, and when you listen by hour and weekday, for the last 4 weeks, the past year or all time
 - **Sleep timer** (moon button): stop after 15, 30, 45 or 60 minutes, or at the end of the current song or episode, fading out gently. In the Android app it runs natively, so it works with the screen off
 - **Volume leveling**: songs that are much louder than the rest are turned down (never boosted, so nothing distorts). Loudness comes from ReplayGain/R128 tags, or is measured in the background with ffmpeg at the lowest CPU priority. Switch it off per device in **Settings → Playback**; `LEVEL_VOLUME=false` stops the measuring
+- **Smart playlists** (Library → Playlists → ✦ New smart playlist): pick rules (genre, artist, album, title, year, length, times played, date added, last played, liked) and the playlist fills itself, including with songs you add later. Choose the order (shuffled once a day, recently added, most played…) and a maximum. Ready-made starters: Never played, Recently added, Most played, Forgotten favourites. "Save as regular playlist" turns what it holds now into one you can edit by hand
+- **Import and export playlists** as `.m3u8` files, to move playlists to or from other players (foobar2000, VLC, MusicBee, Plex…). Imported songs are matched by file path, even from another computer or a Windows path, then by artist and title, then by file name. Anything not in your library is listed
+- **No accidental duplicates:** adding a song that's already in a playlist asks first ("Already added"), and adding an album skips the songs that are already there
+- **Playlist covers** are a grid of four album covers once a playlist has songs from four albums
+- **Keyboard shortcuts** (press <kbd>?</kbd> to see them): space to play or pause, arrows to skip or change the volume, M mute, L like, S shuffle, R repeat, Q queue, F full-screen player, / search
+- **Podcast speed is remembered per show**, so one show can play at 1.5× and another at 1×
 - Lock-screen and headphone controls (Media Session API), keyboard shortcuts, and a queue that is remembered between visits
 - Works on phones; use "Add to Home Screen" to install it like an app
 - Multiple users, each with their own likes, playlists, history and podcast subscriptions. The first account is the admin.

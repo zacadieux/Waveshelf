@@ -17,7 +17,13 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.inputmethod.EditorInfo
+import android.app.DownloadManager
+import android.os.Environment
 import android.webkit.CookieManager
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -61,6 +67,11 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var root: FrameLayout
     private val bridge by lazy { NativeBridge(this) }
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private val pickFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        fileCallback?.onReceiveValue(uri?.let { arrayOf(it) })
+        fileCallback = null
+    }
     private var controllerFuture: ListenableFuture<MediaController>? = null
 
     var webView: WebView? = null
@@ -202,7 +213,38 @@ class MainActivity : ComponentActivity() {
                 return true
             }
         }
-        w.webChromeClient = WebChromeClient()
+        w.webChromeClient = object : WebChromeClient() {
+            // <input type="file"> (e.g. importing a playlist file)
+            override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = callback
+                return try {
+                    pickFile.launch(arrayOf("*/*"))
+                    true
+                } catch (_: Exception) {
+                    fileCallback = null
+                    false
+                }
+            }
+        }
+        // Downloads (playlist exports, backups): hand them to Android's download manager, signed in as this user.
+        w.setDownloadListener { dlUrl, userAgent, disposition, mime, _ ->
+            try {
+                val name = URLUtil.guessFileName(dlUrl, disposition, mime)
+                val req = DownloadManager.Request(Uri.parse(dlUrl))
+                    .addRequestHeader("Cookie", CookieManager.getInstance().getCookie(dlUrl) ?: "")
+                    .addRequestHeader("User-Agent", userAgent)
+                    .setTitle(name)
+                    .setMimeType(mime)
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                // Android 10+ saves straight into Downloads; older versions keep it in the Downloads app.
+                if (android.os.Build.VERSION.SDK_INT >= 29) req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+                getSystemService(DownloadManager::class.java).enqueue(req)
+                Toast.makeText(this, "Downloading $name", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(this, "Couldn't download: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
         root.addView(w, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         webView = w
         w.loadUrl(url)

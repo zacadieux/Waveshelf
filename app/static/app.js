@@ -245,7 +245,7 @@ function loadAt(i, { autoplay = true, startAt = null } = {}) {
   if (startAt == null && it.type === 'episode' && !it.completed && it.position > 5 && (!it.duration || it.position < it.duration - 20)) start = it.position;
   audio.src = sourceFor(it, start);
   applyVolume();
-  audio.playbackRate = it.type === 'episode' ? (S.settings.rate || 1) : 1;
+  audio.playbackRate = rateFor(it);
   if (!P.transcoding && start) audio.addEventListener('loadedmetadata', () => { audio.currentTime = start; }, { once: true });
   // NotSupportedError = the file didn't load; the 'error' handler explains why.
   if (autoplay) audio.play().catch(err => { if (!['AbortError', 'NotSupportedError'].includes(err.name)) toast('Playback failed: ' + err.message, true); });
@@ -480,11 +480,20 @@ $('#btn-repeat').onclick = () => {
   persistQueue();
 };
 $('#btn-queue').onclick = () => { $('#queue-panel').classList.toggle('hidden'); $('#btn-queue').classList.toggle('on'); renderQueue(); };
+// Podcast speed is remembered per show (a fast talker at 1×, a slow one at 1.5×); new shows start at the last speed picked.
+function rateFor(it) {
+  if (it?.type !== 'episode') return 1;
+  return (S.settings.rates || {})[it.podcast_id] || S.settings.rate || 1;
+}
 $('#btn-rate').onclick = () => {
+  const it = cur(); if (it?.type !== 'episode') return;
   const rates = [1, 1.25, 1.5, 1.75, 2, 0.75];
-  S.settings.rate = rates[(rates.indexOf(S.settings.rate || 1) + 1) % rates.length];
-  audio.playbackRate = S.settings.rate; store.set('settings', S.settings);
-  $('#btn-rate').textContent = S.settings.rate + '×';
+  const r = rates[(rates.indexOf(rateFor(it)) + 1) % rates.length];
+  S.settings.rates = { ...(S.settings.rates || {}), [it.podcast_id]: r };
+  S.settings.rate = r;
+  audio.playbackRate = r; store.set('settings', S.settings);
+  $('#btn-rate').textContent = r + '×';
+  $('#btn-rate').title = `Playback speed for ${it.album || 'this show'}`;
 };
 $('#np-like').onclick = () => { const it = cur(); if (it?.type === 'track') toggleLike(it.id); };
 $('#btn-sleep').onclick = e => { e.stopPropagation(); sleepMenu($('#btn-sleep')); };
@@ -656,7 +665,7 @@ function renderNowPlaying() {
   $('#np-like').textContent = it.liked ? '♥' : '♡';
   syncFlagButtons();
   $('#btn-rate').classList.toggle('hidden', it.type !== 'episode');
-  $('#btn-rate').textContent = (S.settings.rate || 1) + '×';
+  $('#btn-rate').textContent = rateFor(it) + '×';
   document.title = `${it.title} · ${it.sub || ''}`;
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({
@@ -797,15 +806,49 @@ $('#queue-list').addEventListener('click', e => {
   if (item) loadAt(+item.dataset.qi);
 });
 
+const SHORTCUTS = [
+  ['Space', 'Play or pause'], ['← / →', 'Back or forward 10 seconds'], ['Shift + ← / →', 'Previous or next song'],
+  ['↑ / ↓', 'Volume up or down'], ['M', 'Mute'], ['L', 'Like the song that\u2019s playing'], ['S', 'Shuffle on or off'],
+  ['R', 'Repeat: off, all, one'], ['Q', 'Show the queue'], ['F', 'Full-screen player'], ['/', 'Search'], ['?', 'This list'],
+];
+function shortcutsModal() {
+  openModal(`<h3>Keyboard shortcuts</h3><dl class="keylist">${SHORTCUTS.map(([k, d]) => `<dt>${k.split(' / ').map(x => x.split(' + ').map(y => `<kbd>${esc(y)}</kbd>`).join(' + ')).join(' / ')}</dt><dd>${esc(d)}</dd>`).join('')}</dl>
+    <div class="modal-actions"><button class="btn primary" data-close>Done</button></div>`);
+  $('#modal').onclick = e => { if (e.target.closest('[data-close]')) closeModal(); };
+}
+function nudgeVolume(d) {
+  const v = Math.max(0, Math.min(1, (S.settings.volume ?? 1) + d));
+  S.settings.volume = v; volEl.value = Math.round(v * 100); setRangeFill(volEl);
+  audio.muted = false; $('#btn-mute').classList.remove('on'); applyVolume(); store.set('settings', S.settings);
+  toast(`Volume ${Math.round(v * 100)}%`);
+}
 document.addEventListener('keydown', e => {
-  if (e.target.matches('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.key === 'Escape' && !sheet.classList.contains('hidden')) { closeSheet(); return; }
+  if (e.target.closest('input, textarea, select, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey) return;
+  const modalOpen = !$('#modal-wrap').classList.contains('hidden');
+  if (e.key === 'Escape') {
+    if (modalOpen) return closeModal();
+    if (!$('#menu').classList.contains('hidden')) return hideMenu();
+    if (!sheet.classList.contains('hidden')) return closeSheet();
+    return;
+  }
+  if (modalOpen) return;
+  if (e.target.closest('button, a') && (e.code === 'Space' || e.key === 'Enter')) return;  // let focused buttons work
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
   else if (e.code === 'ArrowRight' && e.shiftKey) next();
   else if (e.code === 'ArrowLeft' && e.shiftKey) prev();
   else if (e.code === 'ArrowRight') seek(curTime() + 10);
   else if (e.code === 'ArrowLeft') seek(curTime() - 10);
-  else if (e.key === '/') { e.preventDefault(); $('#search-input').focus(); }
+  else if (e.code === 'ArrowUp') { e.preventDefault(); nudgeVolume(.05); }
+  else if (e.code === 'ArrowDown') { e.preventDefault(); nudgeVolume(-.05); }
+  else if (k === '/') { e.preventDefault(); $('#search-input').focus(); }
+  else if (k === '?') shortcutsModal();
+  else if (k === 'm') $('#btn-mute').click();
+  else if (k === 'l') $('#np-like').click();
+  else if (k === 's') { $('#btn-shuffle').click(); toast(P.shuffle ? 'Shuffle on' : 'Shuffle off'); }
+  else if (k === 'r') { $('#btn-repeat').click(); toast({ off: 'Repeat off', all: 'Repeat all', one: 'Repeat this song' }[P.repeat]); }
+  else if (k === 'q') $('#btn-queue').click();
+  else if (k === 'f') { if (!sheet.classList.contains('hidden')) closeSheet(); else if (cur()) openSheet(); }
 });
 
 // broken artwork (dead feed images etc.) -> neutral placeholder
@@ -838,7 +881,7 @@ async function loadPlaylists() {
   S.playlists = await api('/playlists');
   const side = $('#side-playlists');
   if (side) side.innerHTML = S.playlists.map(p => `<a class="side-item" href="#/playlist/${p.id}" data-pl="${p.id}">
-    <img src="/api/covers/playlist/${p.id}?v=${p.updated}-${p.track_count}&s=128" alt="" loading="lazy"><span>${esc(p.name)}</span></a>`).join('');
+    <img src="${playlistCover(p, 128)}" alt="" loading="lazy"><span>${esc(p.name)}</span></a>`).join('');
   highlightNav();
 }
 async function createPlaylist(trackIds = []) {
@@ -851,9 +894,10 @@ async function createPlaylist(trackIds = []) {
   return p;
 }
 async function addToPlaylistModal(trackIds) {
+  const lists = S.playlists.filter(p => !p.smart);
   openModal(`<h3>Add to playlist</h3><div class="modal-list">
     <button data-pick="new"><span class="liked-art" style="background:var(--card-hi)">+</span><b>New playlist</b></button>
-    ${S.playlists.map(p => `<button data-pick="${p.id}"><img src="/api/covers/playlist/${p.id}?s=128" alt=""><span>${esc(p.name)}<br><small class="muted">${plural(p.track_count, 'song')}</small></span></button>`).join('')}
+    ${lists.map(p => `<button data-pick="${p.id}"><img src="${playlistCover(p, 128)}" alt=""><span>${esc(p.name)}<br><small class="muted">${plural(p.track_count, 'song')}</small></span></button>`).join('')}
     </div><div class="modal-actions"><button class="btn" data-close>Cancel</button></div>`);
   $('#modal').onclick = async e => {
     const b = e.target.closest('[data-pick]');
@@ -861,12 +905,169 @@ async function addToPlaylistModal(trackIds) {
     if (!b) return;
     closeModal();
     if (b.dataset.pick === 'new') return createPlaylist(trackIds);
+    addTracksTo(+b.dataset.pick, trackIds);
+  };
+}
+// Adds songs, asking first if they're already in the playlist (like Spotify's "Already added").
+async function addTracksTo(pid, trackIds) {
+  try {
+    const r = await api(`/playlists/${pid}/tracks`, { method: 'POST', body: { track_ids: trackIds } });
+    if (r.duplicates && !r.added) {
+      const one = trackIds.length === 1;
+      if (await confirmModal('Already added', one ? `This song is already in “${r.name}”.` : `These songs are already in “${r.name}”.`, 'Add anyway')) {
+        await api(`/playlists/${pid}/tracks`, { method: 'POST', body: { track_ids: trackIds, allow_duplicates: true } });
+        toast(`Added to ${r.name}`);
+      }
+    } else if (r.duplicates) {
+      toast(`Added ${plural(r.added, 'song')} to ${r.name}. Skipped ${r.duplicates} already there.`);
+    } else toast(`Added to ${r.name}`);
+    loadPlaylists();
+  } catch (err) { toast(err.message, true); }
+}
+function playlistCover(p, size) {
+  // Smart playlists change without being edited (new songs, daily shuffle), so their cover follows the date too.
+  const v = `${p.updated || ''}-${p.track_count ?? ''}${p.smart ? '-' + new Date().toDateString().replace(/ /g, '') : ''}`;
+  return `/api/covers/playlist/${p.id}?v=${v}&s=${size}`;
+}
+
+// ------------------------------------------------------------------ smart playlists
+const SMART_OPS = { contains: 'contains', not_contains: 'doesn’t contain', is: 'is', is_not: 'is not', starts: 'starts with',
+  eq: 'is', gte: 'is at least', lte: 'is at most', within: 'in the last', not_within: 'not in the last' };
+const SMART_SORTS = { random: 'Shuffled (new order each day)', added: 'Recently added first', plays: 'Most played first',
+  recent: 'Recently played first', title: 'Title', artist: 'Artist', year: 'Oldest first', year_desc: 'Newest first' };
+const SMART_PRESETS = [
+  ['Never played', { conditions: [{ field: 'plays', op: 'eq', value: 0 }], sort: 'random', limit: 100 }],
+  ['Recently added', { conditions: [{ field: 'added', op: 'within', value: 30 }], sort: 'added', limit: 0 }],
+  ['Most played', { conditions: [{ field: 'plays', op: 'gte', value: 3 }], sort: 'plays', limit: 50 }],
+  ['Forgotten favourites', { conditions: [{ field: 'liked', op: 'is', value: true }, { field: 'last_played', op: 'not_within', value: 90 }], sort: 'random', limit: 50 }],
+];
+let smartOpts = null;
+function smartRow(c, i) {
+  const f = smartOpts.fields.find(x => x.key === c.field) || smartOpts.fields[0];
+  const ops = f.ops.map(o => `<option value="${o}" ${o === c.op ? 'selected' : ''}>${SMART_OPS[o]}</option>`).join('');
+  let val;
+  if (f.kind === 'bool') val = `<select class="field" data-k="value"><option value="1" ${c.value !== false ? 'selected' : ''}>Yes</option><option value="0" ${c.value === false ? 'selected' : ''}>No</option></select>`;
+  else if (f.kind === 'text') val = `<input class="field" data-k="value" value="${esc(c.value ?? '')}" ${c.field === 'genre' ? 'list="smart-genres"' : ''} placeholder="${esc(f.label.toLowerCase())}">`;
+  else val = `<span class="sm-num"><input class="field" data-k="value" type="number" min="0" step="1" inputmode="numeric" value="${esc(c.value ?? '')}">${f.kind === 'days' ? '<small>days</small>' : ''}</span>`;
+  return `<div class="sm-rule${f.kind === 'bool' ? ' bool' : ''}" data-i="${i}">
+    <select class="field" data-k="field">${smartOpts.fields.map(x => `<option value="${x.key}" ${x.key === f.key ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select>
+    ${f.kind === 'bool' ? '' : `<select class="field" data-k="op">${ops}</select>`}${val}
+    <button type="button" class="icon-btn sm-del" data-del="${i}" title="Remove this rule" aria-label="Remove this rule">✕</button></div>`;
+}
+async function smartEditor(existing = null) {
+  smartOpts = smartOpts || await api('/smart/options');
+  let rules = existing ? JSON.parse(JSON.stringify(existing.rules)) : { match: 'all', conditions: [{ field: 'genre', op: 'contains', value: '' }], sort: 'random', limit: 100 };
+  openModal(`<form id="smart-form"><h3>${existing ? 'Edit smart playlist' : 'New smart playlist'}</h3>
+    <p class="muted sm-intro">Pick rules and Waveshelf keeps the playlist filled with every song that fits, including ones you add later.</p>
+    ${existing ? '' : `<div class="sm-presets">${SMART_PRESETS.map(([n], i) => `<button type="button" class="chip small" data-preset="${i}">${esc(n)}</button>`).join('')}</div>`}
+    <label class="ed-field">Name<input class="field" name="name" required value="${esc(existing?.name || 'Smart playlist')}"></label>
+    <div class="sm-match">Songs that match <select class="field" name="match"><option value="all">all</option><option value="any">any</option></select> of these rules:</div>
+    <div id="sm-rules"></div>
+    <button type="button" class="btn small" id="sm-add">+ Add rule</button>
+    <div class="sm-bottom"><label class="ed-field">Order<select class="field" name="sort">${Object.entries(SMART_SORTS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+      <label class="ed-field">At most<span class="sm-num"><input class="field" name="limit" type="number" min="0" max="${smartOpts.max_limit}" placeholder="No limit"><small>songs</small></span></label></div>
+    <p class="sm-preview muted" id="sm-preview" aria-live="polite">&nbsp;</p>
+    <datalist id="smart-genres">${smartOpts.genres.map(g => `<option value="${esc(g)}">`).join('')}</datalist>
+    <div class="modal-actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">${existing ? 'Save' : 'Create'}</button></div></form>`);
+  const form = $('#smart-form');
+  const draw = () => {
+    $('#sm-rules').innerHTML = rules.conditions.map(smartRow).join('');
+    form.match.value = rules.match; form.sort.value = rules.sort; form.limit.value = rules.limit || '';
+    preview();
+  };
+  const read = () => {
+    $$('#sm-rules .sm-rule').forEach(el => {
+      const c = rules.conditions[+el.dataset.i];
+      c.field = el.querySelector('[data-k=field]').value;
+      const op = el.querySelector('[data-k=op]'); c.op = op ? op.value : 'is';
+      const v = el.querySelector('[data-k=value]');
+      const kind = smartOpts.fields.find(x => x.key === c.field).kind;
+      c.value = kind === 'bool' ? v.value === '1' : v.value;
+    });
+    rules.match = form.match.value; rules.sort = form.sort.value; rules.limit = +form.limit.value || 0;
+  };
+  let timer = 0, seq = 0;
+  const preview = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      read(); const mine = ++seq;
+      const out = $('#sm-preview');
+      if (rules.conditions.some(c => c.value === '' || c.value == null)) { out.textContent = 'Fill in each rule to see which songs fit.'; return; }
+      try {
+        const r = await api('/smart/preview', { method: 'POST', body: { rules } });
+        if (mine !== seq || !$('#sm-preview')) return;
+        out.innerHTML = r.count ? `<b>${plural(r.count, 'song')}</b>${r.duration ? `, ${fmtLong(r.duration)}` : ''}. ${r.sample.slice(0, 3).map(t => `${esc(t.title)} <span class="muted">by ${esc(t.artist)}</span>`).join(', ')}${r.count > 3 ? '…' : ''}`
+          : 'No songs fit these rules yet.';
+      } catch (err) { if (mine === seq) out.textContent = err.message; }
+    }, 250);
+  };
+  form.oninput = preview;
+  form.onchange = e => {
+    const sel = e.target.closest('[data-k=field]');
+    if (sel) {  // a different field needs different choices
+      read(); const c = rules.conditions[+sel.closest('.sm-rule').dataset.i];
+      const f = smartOpts.fields.find(x => x.key === c.field);
+      c.op = f.ops[0]; c.value = f.kind === 'bool' ? true : f.kind === 'days' ? 30 : f.kind === 'number' ? '' : '';
+      draw();
+    } else preview();
+  };
+  form.onclick = e => {
+    if (e.target.closest('[data-close]')) return closeModal();
+    const del = e.target.closest('[data-del]');
+    if (del) { read(); rules.conditions.splice(+del.dataset.del, 1); if (!rules.conditions.length) rules.conditions.push({ field: 'genre', op: 'contains', value: '' }); return draw(); }
+    if (e.target.closest('#sm-add')) { read(); rules.conditions.push({ field: 'artist', op: 'contains', value: '' }); draw(); $$('#sm-rules .sm-rule input')[rules.conditions.length - 1]?.focus(); return; }
+    const pre = e.target.closest('[data-preset]');
+    if (pre) { const [n, r] = SMART_PRESETS[+pre.dataset.preset]; rules = JSON.parse(JSON.stringify({ match: 'all', ...r })); form.name.value = n; draw(); }
+  };
+  form.onsubmit = async e => {
+    e.preventDefault(); read();
+    const name = form.name.value.trim() || 'Smart playlist';
     try {
-      await api(`/playlists/${b.dataset.pick}/tracks`, { method: 'POST', body: { track_ids: trackIds } });
-      toast(`Added to ${S.playlists.find(p => p.id == b.dataset.pick)?.name}`);
-      loadPlaylists();
+      if (existing) {
+        await api(`/playlists/${existing.id}/rules`, { method: 'PUT', body: { rules } });
+        if (name !== existing.name) await api(`/playlists/${existing.id}`, { method: 'PATCH', body: { name } });
+        closeModal(); toast('Smart playlist updated'); await loadPlaylists(); route();
+      } else {
+        const p = await api('/playlists', { method: 'POST', body: { name, rules } });
+        closeModal(); toast(`Created ${name}`); await loadPlaylists(); location.hash = `#/playlist/${p.id}`;
+      }
+    } catch (err) { $('#sm-preview').textContent = err.message; $('#sm-preview').classList.add('error'); }
+  };
+  draw();
+}
+
+function describeRules(r) {
+  if (!r?.conditions) return '';
+  const label = { title: 'title', artist: 'artist', album: 'album', genre: 'genre', year: 'year', plays: 'times played', duration: 'length (min)',
+    added: 'added', last_played: 'last played', liked: 'liked' };
+  const parts = r.conditions.map(c => c.field === 'liked' ? (c.value ? 'liked' : 'not liked')
+    : `${label[c.field]} ${SMART_OPS[c.op]} ${c.op === 'within' || c.op === 'not_within' ? `${c.value} days` : `“${c.value}”`}`.replace(/“(\d+(?:\.\d+)?)”/, '$1'));
+  return `Songs where ${parts.join(r.match === 'any' ? ', or ' : ', and ')}.${r.limit ? ` Up to ${r.limit}.` : ''}`;
+}
+
+// ------------------------------------------------------------------ playlist files
+function importPlaylistFile() {
+  const input = document.createElement('input');
+  input.type = 'file'; input.accept = '.m3u,.m3u8,audio/x-mpegurl,audio/mpegurl,text/plain';
+  input.onchange = async () => {
+    const f = input.files[0]; if (!f) return;
+    if (f.size > 2e6) return toast('That file is too big for a playlist (2 MB at most).', true);
+    try {
+      const text = await f.text();
+      const name = f.name.replace(/\.m3u8?$/i, '');
+      const r = await api('/playlists/import', { method: 'POST', body: { text, name } });
+      await loadPlaylists();
+      // Moving to the new playlist closes open dialogs, so show the report once the move has started.
+      await new Promise(res => { addEventListener('hashchange', () => setTimeout(res), { once: true }); location.hash = `#/playlist/${r.id}`; });
+      if (r.missing_count) {
+        openModal(`<h3>Imported ${esc(r.name)}</h3><p>Found ${plural(r.added, 'song')}. ${plural(r.missing_count, 'song')} ${r.missing_count === 1 ? 'isn’t' : 'aren’t'} in your library:</p>
+          <ul class="sm-missing">${r.missing.map(m => `<li>${esc(m)}</li>`).join('')}${r.missing_count > r.missing.length ? `<li class="muted">and ${r.missing_count - r.missing.length} more</li>` : ''}</ul>
+          <div class="modal-actions"><button class="btn primary" data-close>OK</button></div>`);
+        $('#modal').onclick = e => { if (e.target.closest('[data-close]')) closeModal(); };
+      } else toast(`Imported ${r.name}: ${plural(r.added, 'song')}`);
     } catch (err) { toast(err.message, true); }
   };
+  input.click();
 }
 
 // ------------------------------------------------------------------ modal / menu
@@ -1137,8 +1338,8 @@ function podcastCard(p) {
     <div class="t ellipsis">${esc(p.title || 'Podcast')}</div><div class="s ellipsis">${p.unplayed ? `<span class="badge green">${p.unplayed} new</span> ` : ''}${esc(p.author || '')}</div></div>`;
 }
 function playlistCard(p) {
-  return `<div class="card" data-href="#/playlist/${p.id}"><div class="art"><img src="/api/covers/playlist/${p.id}?v=${p.updated || ''}-${p.track_count}&s=320" alt="" loading="lazy"></div>
-    <div class="t ellipsis">${esc(p.name)}</div><div class="s">${p.track_count != null ? plural(p.track_count, 'song') : 'Playlist'}</div></div>`;
+  return `<div class="card" data-href="#/playlist/${p.id}"><div class="art"><img src="${playlistCover(p, 320)}" alt="" loading="lazy">${p.smart ? '<span class="smart-tag" title="Smart playlist">✦</span>' : ''}</div>
+    <div class="t ellipsis">${esc(p.name)}</div><div class="s">${p.smart ? 'Smart, ' : ''}${p.track_count != null ? plural(p.track_count, 'song') : 'Playlist'}</div></div>`;
 }
 
 function trackList(tracks, { showAlbum = true, showCover = true, numbering = 'index', playlistId = null, discs = false, id = null } = {}) {
@@ -1228,6 +1429,9 @@ document.addEventListener('click', async e => {
       if (a === 'queue-list') { return addToQueue(S.lists[act.dataset.list].items); }
       if (a === 'list-to-playlist') { return addToPlaylistModal(S.lists[act.dataset.list].items.map(x => x.id)); }
       if (a === 'new-playlist') { const p = await createPlaylist(); if (p) location.hash = `#/playlist/${p.id}`; return; }
+      if (a === 'new-smart') { return smartEditor(); }
+      if (a === 'shortcuts') { return shortcutsModal(); }
+      if (a === 'import-playlist') { return importPlaylistFile(); }
       if (a === 'release') { return openRelease(act.dataset.id); }
       if (a === 'play-mix') { return playMix(act.dataset.key); }
       if (a === 'resume-remote') { return resumeRemote(); }
@@ -1408,7 +1612,7 @@ const views = {
         <p>Put music in your music folder${S.me.is_admin ? ' and run a scan from <a href="#/settings"><u>Settings</u></a>' : ''}, or subscribe to some <a href="#/podcasts"><u>podcasts</u></a>.</p></div>`;
     }
     const quick = [`<a href="#/liked"><span class="liked-art">♥</span>Liked Songs</a>`,
-      ...S.playlists.slice(0, 5).map(p => `<a href="#/playlist/${p.id}"><img src="/api/covers/playlist/${p.id}?v=${p.updated}-${p.track_count}&s=128" alt="">${esc(p.name)}</a>`)];
+      ...S.playlists.slice(0, 5).map(p => `<a href="#/playlist/${p.id}"><img src="${playlistCover(p, 128)}" alt="">${esc(p.name)}</a>`)];
     const topId = d.top_tracks.length ? registerList(d.top_tracks.map(trackItem)) : null;
     return `<h1 class="page greet">${greet}, ${esc(S.me.username)}</h1>${resume}
       <div class="quick">${quick.join('')}<a href="#" data-act="new-playlist" class="quick-new"><span class="liked-art">+</span>New playlist</a></div>
@@ -1475,7 +1679,10 @@ const views = {
     } else {
       body = `<div class="grid"><div class="card" data-href="#/liked"><div class="art"><span class="liked-art" style="width:100%;height:100%;font-size:60px;border-radius:8px">♥</span></div><div class="t">Liked Songs</div><div class="s">Auto playlist</div></div>
         ${S.playlists.map(playlistCard).join('')}
-        <div class="card" data-act="new-playlist"><div class="art"><span class="liked-art" style="width:100%;height:100%;font-size:60px;border-radius:8px;background:var(--card-hi)">+</span></div><div class="t">New playlist</div><div class="s">&nbsp;</div></div></div>`;
+        <div class="card" data-act="new-playlist"><div class="art"><span class="liked-art" style="width:100%;height:100%;font-size:60px;border-radius:8px;background:var(--card-hi)">+</span></div><div class="t">New playlist</div><div class="s">&nbsp;</div></div></div>
+`;
+      extra = `<span class="pl-tools"><button class="btn small" data-act="new-smart">✦ New smart playlist</button>
+        <button class="btn small" data-act="import-playlist" title="Bring in a playlist (.m3u or .m3u8) from another music player">Import playlist file</button></span>`;
     }
     return `<h1 class="page">Your Library</h1><div class="tabs">${tabs}${extra}</div>${body}`;
   },
@@ -1530,18 +1737,23 @@ const views = {
 
   async playlist(params, id) {
     const p = await api('/playlists/' + id);
+    S.openPlaylist = p;
     const listId = registerList([]);
     gradientFromImage(`/api/covers/playlist/${p.id}?s=128`);
     const total = p.tracks.reduce((n, t) => n + (t.duration || 0), 0);
+    const rulesText = p.smart ? describeRules(p.rules) : '';
     return `${hero(`/api/covers/playlist/${p.id}?v=${Date.now()}&s=640`, p.name,
-      `<p class="meta">Playlist by ${esc(S.me.username)}</p><p class="meta-sub">${plural(p.tracks.length, 'song')}${total ? `, ${fmtLong(total)}` : ''}</p>`)}
+      `<p class="meta">${p.smart ? '✦ Smart playlist' : 'Playlist'} by ${esc(S.me.username)}</p>${rulesText ? `<p class="desc">${esc(rulesText)}</p>` : ''}
+       <p class="meta-sub">${plural(p.tracks.length, 'song')}${total ? `, ${fmtLong(total)}` : ''}</p>`)}
       <div class="actions">
         ${p.tracks.length ? `<button class="fab big" data-act="play-list" data-list="${listId}" title="Play">${ICON.play}</button>
         <button class="icon-btn big" data-act="shuffle-list" data-list="${listId}" title="Shuffle">${ICON.shuffle}</button>` : ''}
-        <button class="btn small" id="pl-rename">Rename</button><button class="btn small danger" id="pl-delete">Delete</button>
-        ${p.tracks.length ? '<span class="hint">Drag songs to reorder them. Right-click a song for more.</span>' : ''}</div>
-      ${p.tracks.length ? trackList(p.tracks, { id: listId, playlistId: p.id }) :
-        '<div class="empty"><h3>This playlist is empty</h3><p>Use the ⋯ menu on any song (or right-click it) and choose “Add to playlist”.</p></div>'}`;
+        ${p.smart ? '<button class="btn small" id="pl-rules">Edit rules</button>' : '<button class="btn small" id="pl-rename">Rename</button>'}
+        <button class="icon-btn" id="pl-more" title="More options" aria-label="More options">⋯</button>
+        ${p.tracks.length && !p.smart ? '<span class="hint">Drag songs to reorder them. Right-click a song for more.</span>' : ''}</div>
+      ${p.tracks.length ? trackList(p.tracks, { id: listId, playlistId: p.smart ? null : p.id }) : p.smart
+        ? '<div class="empty"><h3>No songs fit these rules yet</h3><p>Change the rules, or wait: songs that fit are added here by themselves.</p></div>'
+        : '<div class="empty"><h3>This playlist is empty</h3><p>Use the ⋯ menu on any song (or right-click it) and choose “Add to playlist”.</p></div>'}`;
   },
 
   async liked() {
@@ -1614,7 +1826,7 @@ const views = {
         <label class="auto-dl level-row"><input type="checkbox" id="level" ${S.settings.level === false ? '' : 'checked'}><span class="switch" aria-hidden="true"></span>
           <span><b>Volume leveling</b><br><small class="muted">Turns down songs that are much louder than the rest, so you don't have to reach for the volume between tracks.</small></span></label>
         ${NATIVE ? '' : '<p class="hint" style="margin:10px 0 0">Waveshelf for Android plays in the background with lock-screen controls: <a href="https://github.com/zacadieux/Waveshelf/releases" target="_blank" rel="noopener"><u>download it from GitHub</u></a>.</p>'}
-        <p class="keys"><kbd>Space</kbd> play or pause <kbd>←</kbd><kbd>→</kbd> skip 10 seconds <kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> previous or next song <kbd>/</kbd> search</p></div>`;
+        <p class="keys"><kbd>Space</kbd> play or pause <kbd>←</kbd><kbd>→</kbd> skip 10 seconds <kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> previous or next song <kbd>/</kbd> search <button class="btn small" data-act="shortcuts">All shortcuts</button></p></div>`;
     if (NATIVE) {
       html += `<div class="panel"><h3>Android app</h3>
         <p>Version ${esc(NATIVE.appVersion())}, connected to <code>${esc(location.host)}</code>.</p>
@@ -1777,14 +1989,25 @@ function uniqueAlbums(tracks) { const seen = new Set(); return tracks.filter(t =
 function afterRender(name) {
   if (name === 'podcasts' || name === 'podcast') wirePodcasts();
   if (name === 'playlist') {
-    const id = location.hash.split('/')[2];
-    $('#pl-rename').onclick = async () => {
-      const name = await promptModal('Rename playlist', 'Name', $('.hero h1').textContent);
+    const p = S.openPlaylist, id = p.id;
+    const rename = async () => {
+      const name = await promptModal('Rename playlist', 'Name', p.name);
       if (name) { await api('/playlists/' + id, { method: 'PATCH', body: { name } }); loadPlaylists(); route(); }
     };
-    $('#pl-delete').onclick = async () => {
-      if (!await confirmModal('Delete playlist?', `“${$('.hero h1').textContent}” will be deleted. Your songs stay in the library.`)) return;
-      await api('/playlists/' + id, { method: 'DELETE' }); await loadPlaylists(); location.hash = '#/library/playlists';
+    if ($('#pl-rename')) $('#pl-rename').onclick = rename;
+    if ($('#pl-rules')) $('#pl-rules').onclick = () => smartEditor(p);
+    $('#pl-more').onclick = e => {
+      const r = e.currentTarget.getBoundingClientRect();
+      showMenu(r.left, r.bottom + 4, [
+        ...(p.smart ? [{ label: 'Rename', fn: rename },
+          { label: 'Save as regular playlist', fn: async () => { const c = await api(`/playlists/${id}/copy`, { method: 'POST' }); await loadPlaylists(); toast(`Saved ${c.name}`); location.hash = `#/playlist/${c.id}`; } }] : []),
+        { label: 'Export playlist file (.m3u8)', fn: () => { const a = document.createElement('a'); a.href = `/api/playlists/${id}/export`; a.download = ''; document.body.append(a); a.click(); a.remove(); } },
+        '-',
+        { label: 'Delete playlist', fn: async () => {
+          if (!await confirmModal('Delete playlist?', `“${p.name}” will be deleted. Your songs stay in the library.`)) return;
+          await api('/playlists/' + id, { method: 'DELETE' }); await loadPlaylists(); location.hash = '#/library/playlists';
+        } },
+      ]);
     };
   }
   if (name === 'library') {

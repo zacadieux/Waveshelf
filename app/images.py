@@ -78,3 +78,47 @@ def thumbnail(source: str, size: int) -> str | None:
         finally:
             with _locks_guard:
                 _locks.pop(out, None)
+
+
+def mosaic(sources: list[str], size: int) -> str | None:
+    """A 2x2 grid of four covers (like a mixtape sleeve), cached on disk. Needs four different covers."""
+    import hashlib
+    if len(sources) < 4:
+        return None
+    try:
+        key = "|".join(f"{s}:{int(os.stat(s).st_mtime)}" for s in sources[:4])
+    except OSError:
+        return None
+    out = os.path.join(THUMB_DIR, f"mosaic_{hashlib.sha1(key.encode()).hexdigest()[:16]}_{size}.jpg")
+    if os.path.exists(out):
+        return out
+    half = size // 2
+    tiles = [thumbnail(s, pick_size(half)) for s in sources[:4]]
+    if not all(tiles):
+        return None
+    try:
+        sheet = Image.new("RGB", (half * 2, half * 2))
+        for i, tile in enumerate(tiles):
+            with Image.open(tile) as im:
+                sheet.paste(im.convert("RGB").resize((half, half), Image.Resampling.LANCZOS), ((i % 2) * half, (i // 2) * half))
+        os.makedirs(THUMB_DIR, exist_ok=True)
+        tmp = out + ".part"
+        sheet.save(tmp, "JPEG", quality=84, progressive=True)
+        os.replace(tmp, out)
+        _prune_mosaics()
+        return out
+    except Exception as exc:
+        log.info("Couldn't make a playlist cover: %s", exc)
+        return None
+
+
+def _prune_mosaics(keep: int = 300) -> None:
+    """Playlist covers change whenever a playlist does; keep only the most recent few hundred."""
+    try:
+        files = [os.path.join(THUMB_DIR, f) for f in os.listdir(THUMB_DIR) if f.startswith("mosaic_")]
+        if len(files) > keep:
+            files.sort(key=lambda f: os.stat(f).st_mtime)
+            for f in files[:-keep]:
+                os.remove(f)
+    except OSError:
+        pass
