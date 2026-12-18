@@ -389,6 +389,7 @@ def album(album_id: int, user=Depends(current_user)):
 
 @app.get("/api/tracks")
 def tracks(sort: str = "title", limit: int = 200, offset: int = 0, user=Depends(current_user)):
+    limit = max(1, min(limit, 5000))
     order = {"title": "t.title COLLATE NOCASE",
              "artist": "COALESCE(a.sort_name, a.name) COLLATE NOCASE, al.year, al.sort_title, t.disc_no, t.track_no",
              "album": "COALESCE(al.sort_title, al.title) COLLATE NOCASE, t.disc_no, t.track_no",

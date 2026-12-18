@@ -1813,7 +1813,7 @@ const views = {
       const sort = params.get('sort') || store.get('songSort', 'artist');
       store.set('songSort', sort);
       extra = sortSelect(['artist:Artist', 'title:Title', 'album:Album', 'recent:Recently added'], sort, 'songs');
-      const page = await api(`/tracks?sort=${sort}&limit=300`);
+      const page = await api(`/tracks?sort=${sort}&limit=${Math.min(3000, Math.max(300, RESTORE?.songs || 0))}`);
       const id = registerList([]);
       body = page.total ? `<div class="actions"><button class="fab big" data-act="shuffle-all" title="Shuffle all">${ICON.shuffle}</button>
           <span class="muted">${page.total.toLocaleString()} songs</span></div>
@@ -2167,6 +2167,7 @@ function afterRender(name) {
       S.songsRaw = S.songsRaw.concat(page.items);
       $('#songs-wrap').innerHTML = trackList(S.songsRaw, { id: more.dataset.list });
       more.dataset.offset = S.songsRaw.length;
+      saveScroll({ songs: S.songsRaw.length });  // so Back reloads this many
       if (S.songsRaw.length >= page.total) more.remove();
     };
   }
@@ -2398,6 +2399,31 @@ document.addEventListener('click', async e => {
 
 // ------------------------------------------------------------------ router
 let routeSeq = 0;
+// ------------------------------------------------------------------ scroll memory
+// Going back (or forward) returns a page to where it was left. Each history entry gets a key; a page
+// opened by a link has no saved spot and starts at the top.
+const SCROLL = (() => { try { return new Map(JSON.parse(sessionStorage.getItem('ws-scroll') || '[]')); } catch { return new Map(); } })();
+let scrollKey = null, routing = false, RESTORE = null;
+function entryKey() {
+  let k = history.state?.wsk;
+  if (!k) { k = Date.now().toString(36) + Math.random().toString(36).slice(2, 6); history.replaceState({ ...(history.state || {}), wsk: k }, ''); }
+  return k;
+}
+function saveScroll(extra) {
+  if (!scrollKey || routing) return;
+  SCROLL.set(scrollKey, { ...(SCROLL.get(scrollKey) || {}), top: $('#main').scrollTop, ...extra });
+  while (SCROLL.size > 80) SCROLL.delete(SCROLL.keys().next().value);
+  try { sessionStorage.setItem('ws-scroll', JSON.stringify([...SCROLL])); } catch { }
+}
+$('#main').addEventListener('scroll', debounce(() => saveScroll(), 120), { passive: true });
+function restoreScroll(top) {
+  const main = $('#main');
+  // Pictures and long lists settle over a few frames: set it again until it holds.
+  let tries = 0;
+  const put = () => { main.scrollTop = top; if (Math.abs(main.scrollTop - top) > 2 && ++tries < 12) setTimeout(put, 60); };
+  put(); requestAnimationFrame(put);
+}
+
 async function route() {
   const hash = location.hash.slice(1) || '/home';
   const [path, qs] = hash.split('?');
@@ -2406,6 +2432,10 @@ async function route() {
   const name = parts[0] || 'home';
   const view = views[name] || views.home;
   const seq = ++routeSeq;
+  saveScroll();  // the page being left (its DOM is still here)
+  routing = true;
+  const key = entryKey();
+  RESTORE = SCROLL.get(key) || null;
   const bar = $('#loadbar');
   bar.className = ''; void bar.offsetWidth; bar.className = 'on';
   closeSheet(true);
@@ -2422,10 +2452,14 @@ async function route() {
     bar.className = 'done';
     afterRender(name);
     markPlaying();
-    if (!(name === 'search' && params.get('q'))) $('#main').scrollTop = 0;
+    scrollKey = key; routing = false;
+    if (RESTORE?.top) restoreScroll(RESTORE.top);
+    else if (!(name === 'search' && params.get('q'))) $('#main').scrollTop = 0;
+    RESTORE = null;
     document.title = cur() && !audio.paused ? document.title : 'Waveshelf';
   } catch (err) {
     if (seq !== routeSeq) return;
+    scrollKey = key; routing = false; RESTORE = null;
     bar.className = 'done';
     if (err.message !== 'Please sign in') $('#view').innerHTML = `<div class="empty"><h3>Something went wrong</h3><p>${esc(err.message)}</p></div>`;
   }
