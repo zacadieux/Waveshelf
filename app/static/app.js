@@ -1476,8 +1476,8 @@ function trackList(tracks, { showAlbum = true, showCover = true, numbering = 'in
     return `${disc}<div class="tr ${t.id === playingId ? 'playing' : ''}" data-list="${listId}" data-i="${i}" data-id="${t.id}" ${playlistId ? 'draggable="true"' : ''}>
       <div class="num"><span>${n}</span><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span></div>
       <div class="main">${showCover ? `<img src="${coverUrl.album(t.album_id, 128)}" alt="" loading="lazy">` : ''}
-        <div><div class="ttl ellipsis">${esc(t.title)}</div><div class="sub ellipsis"><a href="#/artist/${t.artist_id}">${esc(t.artist)}</a></div></div></div>
-      ${showAlbum ? `<div class="alb ellipsis"><a href="#/album/${t.album_id}">${esc(t.album)}</a></div>` : ''}
+        <div><div class="ttl ellipsis">${esc(t.title)}</div><div class="sub ellipsis">${esc(t.artist)}</div></div></div>
+      ${showAlbum ? `<div class="alb ellipsis">${esc(t.album)}</div>` : ''}
       <button class="icon-btn heart ${t.liked ? 'on' : ''}" data-act="like" title="Like">${t.liked ? '♥' : '♡'}</button>
       <div class="dur">${fmt(t.duration)}</div>
       <button class="icon-btn more" data-act="more" title="More">⋯</button></div>`;

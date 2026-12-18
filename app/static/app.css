@@ -163,7 +163,6 @@ h2.sec a { font: 600 14px var(--text); color: var(--brass); letter-spacing: 0; m
 .tracks .main > div { min-width: 0; }
 .tracks .ttl { font-weight: 600; font-size: 15px; }
 .tracks .sub { color: var(--dust); font-size: 13px; }
-.tracks .sub a:hover, .tracks .alb a:hover { color: var(--paper); }
 .tracks .alb { color: var(--dust); min-width: 0; }
 .tracks .dur { color: var(--dust); text-align: right; font-variant-numeric: tabular-nums; }
 .tracks .tr .heart, .tracks .tr .more { visibility: hidden; }
