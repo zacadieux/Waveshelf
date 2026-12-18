@@ -396,8 +396,9 @@ def init() -> None:
         user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
         device_id TEXT, device TEXT, data TEXT NOT NULL, updated INTEGER NOT NULL)""")
     _strip_upload_tags(conn)
-    from . import dedupe, edits, flags, lyrics, releases, smart  # (imported here: they import this module)
+    from . import dedupe, edits, flags, lyrics, releases, scrobble, smart  # (imported here: they import this module)
     smart.init(conn)
+    scrobble.init(conn)
     dedupe.init(conn)
     edits.init(conn)
     lyrics.init(conn)

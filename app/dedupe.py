@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS duplicate_files (
 
 def init(conn):
     conn.executescript(SCHEMA)
+    # Fingerprints of files that had to be compared, so unchanged files aren't read again on every scan.
+    conn.execute("CREATE TABLE IF NOT EXISTS file_hashes (path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, sha1 TEXT)")
 
 
 def skipped(conn) -> dict[str, tuple[int, int]]:
@@ -57,6 +59,17 @@ def release_orphans(conn) -> int:
     """Hidden copies whose kept copy is gone come back (they'll be read on the next scan)."""
     return conn.execute("DELETE FROM duplicate_files WHERE kept_track_id IS NULL OR kept_track_id NOT IN "
                         "(SELECT id FROM tracks)").rowcount
+
+
+def _cached_hash(conn, t) -> str | None:
+    row = conn.execute("SELECT size, mtime, sha1 FROM file_hashes WHERE path=?", (t["path"],)).fetchone()
+    if row and row[0] == t["size"] and row[1] == t["mtime"]:
+        return row[2]
+    digest = _hash(t["path"])
+    if digest:
+        conn.execute("INSERT OR REPLACE INTO file_hashes(path,size,mtime,sha1) VALUES(?,?,?,?)",
+                     (t["path"], t["size"], t["mtime"], digest))
+    return digest
 
 
 def _hash(path: str) -> str | None:
@@ -116,7 +129,7 @@ def _groups(conn) -> list[tuple[list, str, int | None]]:
             continue
         by_hash: dict[str, list] = {}
         for t in same:
-            digest = _hash(t["path"])
+            digest = _cached_hash(conn, t)
             if digest:
                 by_hash.setdefault(digest, []).append(t)
         for g in by_hash.values():

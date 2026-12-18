@@ -78,6 +78,9 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - **Playlist covers** are a grid of four album covers once a playlist has songs from four albums
 - **Keyboard shortcuts** (press <kbd>?</kbd> to see them): space to play or pause, arrows to skip or change the volume, M mute, L like, S shuffle, R repeat, Q queue, F full-screen player, / search
 - **Podcast speed is remembered per show**, so one show can play at 1.5× and another at 1×
+- **Select several songs at once:** Ctrl/⌘-click to pick songs and Shift-click to pick a run of them (on phones, choose **Select songs** in a song's menu, then tap more). A bar appears to play them, play them next, queue them, add them to a playlist, like them, or remove them from the playlist you're in. Right-click the selection for the same actions; Esc clears it
+- **History** (Library → History): every song you've played, newest first, by day
+- **ListenBrainz scrobbling** (Settings → ListenBrainz): paste your user token from [listenbrainz.org/settings](https://listenbrainz.org/settings/) and Waveshelf sends "now playing" and each song you listen to (after half of it, or 4 minutes). Each user connects their own account. If ListenBrainz is down, listens wait on the server and are sent later. `LISTENBRAINZ_URL` points it at a self-hosted ListenBrainz
 - Lock-screen and headphone controls (Media Session API), keyboard shortcuts, and a queue that is remembered between visits
 - Works on phones; use "Add to Home Screen" to install it like an app
 - Multiple users, each with their own likes, playlists, history and podcast subscriptions. The first account is the admin.
@@ -166,6 +169,7 @@ All configuration is done with environment variables.
 | `LOOKUP_PACE` | `normal` | How fast to query online sources: `gentle` (half speed, half the hourly caps), `normal`, or `fast` |
 | `LEVEL_VOLUME` | `true` | Measure song loudness (from tags, else ffmpeg in the background) for volume leveling |
 | `LYRICS_ONLINE` | `true` | Look up lyrics on LRCLIB when a song has no `.lrc` file or lyrics tag |
+| `LISTENBRAINZ_URL` | `https://api.listenbrainz.org` | Where listens are sent, for people who run their own ListenBrainz |
 | `HIDE_DUPLICATES` | `true` | Hide extra copies of the same song (files are never deleted) |
 | `FLAG_FILE` | `/data/flagged-songs.txt` | Text file listing songs flagged for fixing |
 | `BACKUP_DAYS` | `1` | Back up the database every N days (`0` = off) |

@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import artists as artist_merge, auth, backup, config, db, dedupe, edits, flags, images, loudness, lyrics, mixes, releases, metadata, playlist_files, podcast_sources, podcasts, scanner, smart
+from . import artists as artist_merge, auth, backup, config, db, dedupe, edits, flags, images, loudness, lyrics, mixes, releases, metadata, playlist_files, podcast_sources, podcasts, scanner, scrobble, smart
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -66,11 +66,13 @@ async def lifespan(_app):
     db.init()
     log.info("Music folders: %s | data: %s | ffmpeg: %s", config.MUSIC_DIRS, config.DATA_DIR, FFMPEG or "not found")
     metadata.start()
-    threading.Thread(target=podcasts.trim_all, daemon=True).start()
-    threading.Thread(target=artist_merge.run, daemon=True).start()  # merge artist spellings already in the library  # apply the episode limit to existing shows
-    scanner.after_scan.append(flags.tidy)
+    threading.Thread(target=podcasts.trim_all, daemon=True).start()  # apply the episode limit to existing shows
+    threading.Thread(target=artist_merge.run, daemon=True).start()  # merge artist spellings already in the library
+    scrobble.start()  # sends listens still waiting from before a restart
+    # Hooks that only matter when files changed skip quiet rescans.
+    scanner.after_scan.append(lambda: scanner.status.get("changed") and flags.tidy())
     scanner.after_scan.append(loudness.start)
-    scanner.after_scan.append(mixes.forget)
+    scanner.after_scan.append(lambda: scanner.status.get("changed") and mixes.forget())
     loudness.start()
     if config.SCAN_ON_START:
         threading.Thread(target=scanner.scan, daemon=True).start()
@@ -277,7 +279,9 @@ def logout(request: Request):
 
 @app.get("/api/me")
 def me(user=Depends(current_user)):
-    return {**user, "is_admin": bool(user["is_admin"]), "transcoding": bool(FFMPEG)}
+    with db.session() as conn:
+        lb = conn.execute("SELECT lb_token IS NOT NULL FROM users WHERE id=?", (user["id"],)).fetchone()
+    return {**user, "is_admin": bool(user["is_admin"]), "transcoding": bool(FFMPEG), "listenbrainz": bool(lb and lb[0])}
 
 
 class PasswordChange(BaseModel):
@@ -485,6 +489,59 @@ async def stream_track(track_id: int, request: Request, br: int | None = None, s
 def played(track_id: int, user=Depends(current_user)):
     with db.session() as conn:
         conn.execute("INSERT INTO plays(user_id,track_id,played_at) VALUES(?,?,?)", (user["id"], track_id, int(time.time())))
+    return {"ok": True}
+
+
+@app.get("/api/history")
+def history(before: int | None = None, limit: int = 100, user=Depends(current_user)):
+    """Songs you played, newest first, with when. Page back with ?before=<played_at of the last one>."""
+    limit = max(1, min(limit, 300))
+    with db.session() as conn:
+        plays = conn.execute("SELECT id, track_id, played_at FROM plays WHERE user_id=? AND played_at<? "
+                             "ORDER BY played_at DESC, id DESC LIMIT ?", (user["id"], before or 2 ** 62, limit)).fetchall()
+        tracks = {t["id"]: t for t in _tracks_by_ids(conn, list(dict.fromkeys(p["track_id"] for p in plays)), user["id"])}
+    items = [{**tracks[p["track_id"]], "played_at": p["played_at"]} for p in plays if p["track_id"] in tracks]
+    return {"items": items, "more": len(plays) == limit, "next_before": plays[-1]["played_at"] if plays else None}
+
+
+class ListenIn(BaseModel):
+    started_at: int | None = None  # when the song started (a listen is dated by its start)
+
+
+@app.post("/api/tracks/{track_id}/now-playing")
+def track_now_playing(track_id: int, user=Depends(current_user)):
+    scrobble.now_playing(user["id"], track_id)
+    return {"ok": True}
+
+
+@app.post("/api/tracks/{track_id}/listen")
+def track_listen(track_id: int, body: ListenIn, user=Depends(current_user)):
+    now = int(time.time())
+    when = body.started_at if body.started_at and now - 14 * 86400 < body.started_at <= now + 60 else now
+    return {"ok": True, "queued": scrobble.enqueue(user["id"], track_id, min(when, now))}
+
+
+class TokenIn(BaseModel):
+    token: str
+
+
+@app.get("/api/me/listenbrainz")
+def listenbrainz_status(user=Depends(current_user)):
+    return scrobble.status(user["id"])
+
+
+@app.put("/api/me/listenbrainz")
+def listenbrainz_connect(body: TokenIn, user=Depends(current_user)):
+    try:
+        name = scrobble.connect(user["id"], body.token)
+    except scrobble.TokenError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, "user": name}
+
+
+@app.delete("/api/me/listenbrainz")
+def listenbrainz_disconnect(user=Depends(current_user)):
+    scrobble.disconnect(user["id"])
     return {"ok": True}
 
 

@@ -326,12 +326,15 @@ def _process_dir(conn, directory, files, existing, caches, full, root=None):
     return seen
 
 
+TIDY_EVERY = 6 * 3600
+
+
 def scan(full: bool = False) -> None:
     if not _lock.acquire(blocking=False):
         return
     released = 0
     try:
-        status.update(running=True, scanned=0, added=0, updated=0, removed=0, duplicates=0, error=None,
+        status.update(running=True, scanned=0, added=0, updated=0, removed=0, duplicates=0, error=None, changed=False,
                       started=int(time.time()), finished=None, current="")
         conn = db.connect()
         try:
@@ -357,14 +360,24 @@ def scan(full: bool = False) -> None:
                         seen.update(_process_dir(conn, directory, audio, existing, caches, full, root))
                         conn.commit()
 
-            edits.reapply(conn)  # hand-edited details win over the file's tags
-            artists.consolidate(conn)  # one entry per artist: merge spellings and collaborations
             # Remove tracks whose files are gone (only under folders that are currently reachable).
             gone = [t for p, t in existing.items() if p not in seen
                     and any(p.startswith(r + os.sep) for r in available_roots)]
+            status["removed"] = len(gone)
+            # When no file changed, the tidy-up below has nothing new to do: skip it (it still runs
+            # every few hours to catch duplicates found later by the online lookups).
+            changed = bool(full or status["added"] or status["updated"] or gone)
+            status["changed"] = changed
+            last_tidy = int(db.get_meta(conn, "scan_tidied") or 0)
+            if not changed and time.time() - last_tidy < TIDY_EVERY:
+                status["duplicates"] = conn.execute("SELECT COUNT(*) FROM duplicate_files").fetchone()[0]
+                db.set_meta(conn, "last_scan", int(time.time()))
+                conn.commit()
+                return
+            edits.reapply(conn)  # hand-edited details win over the file's tags
             for t in gone:
                 conn.execute("DELETE FROM tracks WHERE id=?", (t["id"],))
-            status["removed"] = len(gone)
+            artists.consolidate(conn)  # one entry per artist: merge spellings and collaborations
             # Hidden copies whose kept copy just disappeared come back on a follow-up scan.
             released = dedupe.release_orphans(conn)
             status["duplicates"] = dedupe.run(conn)
@@ -382,7 +395,10 @@ def scan(full: bool = False) -> None:
             conn.execute("DELETE FROM album_keys WHERE album_id NOT IN (SELECT id FROM albums)")
             conn.execute("DELETE FROM artist_keys WHERE artist_id NOT IN (SELECT id FROM artists)")
             db.set_meta(conn, "last_scan", int(time.time()))
+            db.set_meta(conn, "scan_tidied", int(time.time()))
             db.set_meta(conn, "needs_full_scan", "0")
+            conn.execute("DELETE FROM file_hashes WHERE path NOT IN (SELECT path FROM tracks) "
+                         "AND path NOT IN (SELECT path FROM duplicate_files)")
             conn.commit()
         finally:
             conn.close()
