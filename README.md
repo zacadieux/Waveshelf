@@ -84,6 +84,7 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - **Reorder the queue** by dragging the ⠿ handle (mouse or finger), and **save the queue as a playlist**
 - **Up next** in the full-screen player shows the next song; tap it to open the queue
 - **Song info** (in a song's ⋯ menu): format and quality (bitrate, sample rate, bit depth), file size, when it was added, how often you've played it and when last, when you liked it and which of your playlists it's in. Admins also see the file's path
+- **All of an artist's songs:** "Show all songs" under Popular on an artist page lists every song by them, sorted by most played, by album, by title or by date added, with play, shuffle and find
 - **More by this artist** under every album, and **Similar artists in your library** on artist pages (by shared genres and by what gets played around the same time)
 - **History** (Library → History): every song you've played, newest first, by day
 - **ListenBrainz scrobbling** (Settings → ListenBrainz): paste your user token from [listenbrainz.org/settings](https://listenbrainz.org/settings/) and Waveshelf sends "now playing" and each song you listen to (after half of it, or 4 minutes). Each user connects their own account. If ListenBrainz is down, listens wait on the server and are sent later. `LISTENBRAINZ_URL` points it at a self-hosted ListenBrainz

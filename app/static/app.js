@@ -1735,6 +1735,30 @@ function barChart(values, labels, highlight) {
     <span style="height:${Math.max(v ? 4 : 0, Math.round(v / max * 100))}%"></span></div>`).join('')}</div>
     <div class="bar-labels" style="--n:${values.length}">${labels.map((l, i) => `<span>${values.length > 12 && i % 3 ? '' : l}</span>`).join('')}</div>`;
 }
+// Every song by an artist in one list, sortable.
+function artistSongs(a, params) {
+  const sort = ['popular', 'album', 'title', 'added'].includes(params.get('sort')) ? params.get('sort') : 'popular';
+  const rank = new Map(a.albums.map((al, i) => [al.id, [al.year || 9999, al.title || '', i]]));
+  const cmp = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+  const tracks = [...a.tracks];  // the server sends them most played first
+  if (sort === 'album') tracks.sort((p, q) => {
+    const ra = rank.get(p.album_id) || [p.year || 9999, p.album || '', 1e6], rb = rank.get(q.album_id) || [q.year || 9999, q.album || '', 1e6];
+    return cmp(ra[0], rb[0]) || cmp(ra[1].toLowerCase(), rb[1].toLowerCase()) || cmp(p.disc_no || 1, q.disc_no || 1) || cmp(p.track_no || 0, q.track_no || 0);
+  });
+  if (sort === 'title') tracks.sort((p, q) => p.title.localeCompare(q.title, undefined, { sensitivity: 'base', numeric: true }));
+  if (sort === 'added') tracks.sort((p, q) => (q.added_at || 0) - (p.added_at || 0));
+  gradientFromImage(coverUrl.artist(a.id, 128));
+  const listId = registerList(tracks.map(trackItem));
+  const total = tracks.reduce((n, t) => n + (t.duration || 0), 0);
+  const sorts = [['popular', 'Most played'], ['album', 'By album'], ['title', 'Title'], ['added', 'Recently added']];
+  return `${hero(coverUrl.artist(a.id, 640), a.name,
+      `<p class="meta">All songs, <a href="#/artist/${a.id}">back to the artist page</a></p><p class="meta-sub">${plural(tracks.length, 'song')}${total ? `, ${fmtLong(total)}` : ''}</p>`,
+      { round: true, vinyl: false })}
+    ${listActions(listId)}
+    <div class="tabs">${sorts.map(([k, l]) => `<a class="chip small ${k === sort ? 'active' : ''}" href="#/artist/${a.id}/songs?sort=${k}">${l}</a>`).join('')}</div>
+    ${trackList(tracks, { id: listId, showAlbum: true })}`;
+}
+
 const views = {
   async mix(params, key) {
     const m = await api(`/mixes/${key}`);
@@ -1926,8 +1950,9 @@ const views = {
       ${a.more?.length ? `<h2 class="sec"><span>More by <a href="#/artist/${a.artist_id}">${esc(a.artist)}</a></span></h2><div class="grid hrow">${a.more.map(al => albumCard(al)).join('')}</div>` : ''}`;
   },
 
-  async artist(params, id) {
+  async artist(params, id, sub) {
     const a = await api('/artists/' + id);
+    if (sub === 'songs') return artistSongs(a, params);
     const listId = registerList([]);
     gradientFromImage(coverUrl.artist(a.id, 128));
     const top = a.tracks.slice(0, 10);
@@ -1941,7 +1966,8 @@ const views = {
       `<p class="meta">${facts}</p><p class="meta-sub">${plural(a.albums.length, 'release')} and ${plural(a.tracks.length, 'song')} on your shelf</p>`,
       { round: true, vinyl: false })}
       ${listActions(listId, false)}
-      ${a.tracks.length ? `<h2 class="sec">Popular</h2>${trackList(top)}` : ''}
+      ${a.tracks.length ? `<h2 class="sec">Popular</h2>${trackList(top)}
+        <div class="actions"><a class="btn small" href="#/artist/${a.id}/songs">Show all ${plural(a.tracks.length, 'song')}</a></div>` : ''}
       ${order.filter(g => groups[g]).map(g => `<h2 class="sec">${g}</h2><div class="grid">${groups[g].map(al =>
         albumCard(al, g === 'Albums' ? plural(al.track_count, 'song') : releaseKind(al))).join('')}</div>`).join('')}
       ${a.appears_on.length ? `<h2 class="sec">Appears on</h2><div class="grid">${a.appears_on.map(al => albumCard(al)).join('')}</div>` : ''}
@@ -2273,7 +2299,7 @@ function afterRender(name) {
     fillBigGrid(!!RESTORE?.top);  // coming back: build it all so the old spot exists
     $('.az') && ($('.az').onclick = e => { const b = e.target.closest('[data-az]'); if (b) jumpToLetter(b.dataset.az); });
   } else S.bigGrid = null;
-  if (['album', 'playlist', 'liked', 'mix'].includes(name)) addFindBox();
+  if (['album', 'playlist', 'liked', 'mix'].includes(name) || (name === 'artist' && location.hash.includes('/songs'))) addFindBox();
   if (name === 'artist' && $('#similar')) {
     const box = $('#similar');
     api(`/artists/${box.dataset.artist}/similar`).then(list => {
@@ -2593,7 +2619,7 @@ async function route() {
   clearSelection();
   S.lists = {};
   try {
-    const html = await view(params, parts[1]);
+    const html = await view(params, parts[1], parts[2]);
     if (seq !== routeSeq) return;
     $('#view').onclick = null; // page-specific handlers are set again by afterRender
     $('#view').innerHTML = html;
