@@ -81,6 +81,10 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - **Select several songs at once:** Ctrl/⌘-click to pick songs and Shift-click to pick a run of them (on phones, choose **Select songs** in a song's menu, then tap more). A bar appears to play them, play them next, queue them, add them to a playlist, like them, or remove them from the playlist you're in. Right-click the selection for the same actions; Esc clears it
 - **A–Z bar** on Albums (sorted by name or artist) and Artists to jump straight to a letter
 - **Find in list:** playlists, Liked Songs, albums and mixes with a dozen or more songs get a box that narrows the list as you type
+- **Reorder the queue** by dragging the ⠿ handle (mouse or finger), and **save the queue as a playlist**
+- **Up next** in the full-screen player shows the next song; tap it to open the queue
+- **Song info** (in a song's ⋯ menu): format and quality (bitrate, sample rate, bit depth), file size, when it was added, how often you've played it and when last, when you liked it and which of your playlists it's in. Admins also see the file's path
+- **More by this artist** under every album, and **Similar artists in your library** on artist pages (by shared genres and by what gets played around the same time)
 - **History** (Library → History): every song you've played, newest first, by day
 - **ListenBrainz scrobbling** (Settings → ListenBrainz): paste your user token from [listenbrainz.org/settings](https://listenbrainz.org/settings/) and Waveshelf sends "now playing" and each song you listen to (after half of it, or 4 minutes). Each user connects their own account. If ListenBrainz is down, listens wait on the server and are sent later. `LISTENBRAINZ_URL` points it at a self-hosted ListenBrainz
 - Lock-screen and headphone controls (Media Session API), keyboard shortcuts, and a queue that is remembered between visits

@@ -711,7 +711,14 @@ if ('mediaSession' in navigator) {
   try { ms.setActionHandler('seekforward', d => seek(curTime() + (d.seekOffset || 30))); } catch { }
 }
 
+function updateUpNext() {
+  const el = $('#sh-next'); if (!el) return;
+  const nx = P.repeat === 'one' ? null : P.queue[P.idx + 1] || (P.repeat === 'all' ? P.queue[0] : null);
+  el.classList.toggle('hidden', !nx || P.idx < 0);
+  if (nx) el.innerHTML = `<span>Up next</span><b class="ellipsis">${esc(nx.title)}</b><span class="ellipsis muted">${esc(nx.sub || '')}</span>`;
+}
 function persistQueue() {
+  updateUpNext();
   store.set('queue', { queue: P.queue.slice(0, 1000), idx: P.idx, pos: curTime(), shuffle: P.shuffle, repeat: P.repeat,
     offset: P.offset, transcoding: P.transcoding });
   if (NATIVE && audio.src) NATIVE.setNext(JSON.stringify(nativeNext()));
@@ -803,23 +810,66 @@ function restoreQueue() {
 }
 
 function renderQueue() {
+  if (qDragging) return;  // don't pull the list out from under a finger
   const el = $('#queue-list');
   if ($('#queue-panel').classList.contains('hidden')) return;
   if (P.idx < 0 || !P.queue.length) { el.innerHTML = '<p class="muted">Your queue is empty. Play something!</p>'; return; }
   const row = (it, i) => `<div class="q-item ${i === P.idx ? 'current' : ''}" data-qi="${i}">
+      ${i !== P.idx ? '<span class="q-grip" title="Drag to reorder" aria-label="Drag to reorder">⠿</span>' : ''}
       <img src="${esc(sized(it.cover, 128))}" alt="" loading="lazy"><div><span class="ellipsis">${esc(it.title)}</span><span class="ellipsis sub">${esc(it.sub)}</span></div>
       ${i !== P.idx ? `<button class="icon-btn" data-qremove="${i}" title="Remove">✕</button>` : ''}</div>`;
   const upcoming = P.queue.slice(P.idx + 1, P.idx + 201);
   el.innerHTML = `<div class="q-label">Now playing</div>${row(cur(), P.idx)}
-    <div class="q-label"><span>Next up</span>${upcoming.length ? '<a href="#" data-qclear>Clear</a>' : ''}</div>
+    <div class="q-label"><span>Next up</span>${upcoming.length ? '<span class="q-links"><a href="#" data-qsave>Save as playlist</a><a href="#" data-qclear>Clear</a></span>' : ''}</div>
     ${upcoming.map((it, j) => row(it, P.idx + 1 + j)).join('') || '<p class="muted">Nothing queued.</p>'}`;
 }
 $('#queue-list').addEventListener('click', e => {
   const rm = e.target.closest('[data-qremove]');
   if (rm) { e.stopPropagation(); P.queue.splice(+rm.dataset.qremove, 1); renderQueue(); persistQueue(); return; }
   if (e.target.closest('[data-qclear]')) { e.preventDefault(); P.queue.splice(P.idx + 1); renderQueue(); persistQueue(); return; }
+  if (e.target.closest('[data-qsave]')) {
+    e.preventDefault();
+    const ids = P.queue.slice(Math.max(P.idx, 0)).filter(x => x.type === 'track').map(x => x.id);
+    if (ids.length) createPlaylist(ids); else toast('Only songs can go in a playlist.', true);
+    return;
+  }
+  if (e.target.closest('.q-grip') || qDragged) return;
   const item = e.target.closest('[data-qi]');
   if (item) loadAt(+item.dataset.qi);
+});
+
+// Drag the ⠿ handle to reorder what's coming up (mouse or finger).
+let qDragged = false, qDragging = false;
+$('#queue-list').addEventListener('pointerdown', e => {
+  const grip = e.target.closest('.q-grip'); if (!grip) return;
+  e.preventDefault();
+  const item = grip.closest('.q-item'), list = $('#queue-list');
+  item.classList.add('q-dragging'); qDragging = true;
+  let moved = false;
+  const onMove = ev => {
+    if (ev.pointerId !== e.pointerId) return;
+    moved = true; ev.preventDefault();
+    const over = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.q-item:not(.current)');
+    if (over && over !== item && over.parentElement === list) {
+      const r = over.getBoundingClientRect();
+      list.insertBefore(item, ev.clientY < r.top + r.height / 2 ? over : over.nextSibling);
+    }
+    const lr = list.getBoundingClientRect();  // scroll while dragging near the edges
+    if (ev.clientY < lr.top + 40) list.scrollTop -= 12; else if (ev.clientY > lr.bottom - 40) list.scrollTop += 12;
+  };
+  const onUp = ev => {
+    if (ev.pointerId !== e.pointerId) return;
+    removeEventListener('pointermove', onMove); removeEventListener('pointerup', onUp); removeEventListener('pointercancel', onUp);
+    item.classList.remove('q-dragging'); qDragging = false;
+    if (!moved) return renderQueue();
+    qDragged = true; setTimeout(() => { qDragged = false; }, 300);  // the click after a drag isn't a tap
+    const order = $$('#queue-list .q-item:not(.current)').map(x => +x.dataset.qi);
+    const start = P.idx + 1, old = P.queue;
+    P.queue = [...old.slice(0, start), ...order.map(i => old[i]), ...old.slice(start + order.length)];
+    renderQueue(); persistQueue();
+  };
+  // Listen on the whole page: moving the row in the list would drop a capture on the handle.
+  addEventListener('pointermove', onMove, { passive: false }); addEventListener('pointerup', onUp); addEventListener('pointercancel', onUp);
 });
 
 const SHORTCUTS = [
@@ -1323,6 +1373,28 @@ async function removeManyFromPlaylist(list, idxs) {
   toast(`Removed ${plural(entries.length, 'song')}`); clearSelection(); loadPlaylists(); route();
 }
 
+async function songInfo(id) {
+  let d;
+  try { d = await api(`/tracks/${id}/info`); } catch (e) { return toast(e.message, true); }
+  const when = ts => ts ? new Date(ts * 1000).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : null;
+  const size = d.size ? (d.size > 1e9 ? `${(d.size / 1e9).toFixed(2)} GB` : `${(d.size / 1e6).toFixed(1)} MB`) : null;
+  const quality = [d.format, d.bitrate ? `${Math.round(d.bitrate / 1000)} kbps${d.vbr ? ' (variable)' : ''}` : null,
+    d.sample_rate ? `${(d.sample_rate / 1000).toFixed(d.sample_rate % 1000 ? 1 : 0)} kHz` : null,
+    d.bits_per_sample ? `${d.bits_per_sample}-bit` : null, d.channels === 1 ? 'mono' : d.channels > 2 ? `${d.channels} channels` : null].filter(Boolean).join(', ');
+  const rows = [
+    ['Album', esc(d.album)], ['Year', d.year], ['Genre', esc(d.genre || '')], ['Length', d.duration ? fmt(d.duration) : null],
+    ['Quality', esc(quality)], ['File size', size], ['Added', when(d.added_at)],
+    ['You played it', d.plays ? `${plural(d.plays, 'time')}${d.last_played ? `, last on ${when(d.last_played)}` : ''}` : 'Not yet'],
+    ['Everyone', d.plays_everyone > d.plays ? plural(d.plays_everyone, 'play') : null],
+    ['Liked', when(d.liked_at)], ['In your playlists', d.playlists.length ? d.playlists.map(esc).join(', ') : null],
+    ['File', d.path ? `<code>${esc(d.path)}</code>` : null],
+  ].filter(([, v]) => v);
+  openModal(`<h3 class="info-title">${esc(d.title)}<small>${esc(d.artist)}</small></h3>
+    <dl class="info-list">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
+    <div class="modal-actions"><button class="btn primary" data-close>Done</button></div>`);
+  $('#modal').onclick = e => { if (e.target.closest('[data-close]')) closeModal(); };
+}
+
 function trackMenu(x, y, list, i) {
   const it = list.items[i];
   const entries = [
@@ -1333,6 +1405,7 @@ function trackMenu(x, y, list, i) {
     ...(S.me?.is_admin ? [{ label: 'Edit song details…', fn: () => editModal(it.id) }] : []),
     { label: S.flags?.[it.id] ? 'Edit flag…' : 'Flag a problem…', fn: () => flagModal(it) },
     { label: 'Start radio from this song', fn: async () => { const r = await api(`/radio?seed_track=${it.id}`); playItems([it, ...r.map(trackItem)]); } },
+    { label: 'Song info', fn: () => songInfo(it.id) },
     { label: 'Select songs', fn: () => { const lid = Object.keys(S.lists).find(k => S.lists[k] === list); const row = lid && $(`.tr[data-list="${lid}"][data-i="${i}"]`); if (row) selectRow(row); } },
     '-',
     { label: 'Go to album', fn: () => { location.hash = `#/album/${it.album_id}`; } },
@@ -1849,7 +1922,8 @@ const views = {
         ${admin ? `<button class="icon-btn" id="album-more" title="Album info options" style="font-size:22px">⋯</button>` : ''}${lookup}</div>
       ${trackList(a.tracks, { id: listId, showAlbum: false, showCover: false, numbering: 'track', discs: true })}
       ${a.release_date || a.label ? `<div class="release-foot">${a.release_date ? `<div>${esc(fullDate(a.release_date))}</div>` : ''}
-        ${a.label ? `<div>℗ ${esc(a.label)}</div>` : ''}</div>` : ''}`;
+        ${a.label ? `<div>℗ ${esc(a.label)}</div>` : ''}</div>` : ''}
+      ${a.more?.length ? `<h2 class="sec"><span>More by <a href="#/artist/${a.artist_id}">${esc(a.artist)}</a></span></h2><div class="grid hrow">${a.more.map(al => albumCard(al)).join('')}</div>` : ''}`;
   },
 
   async artist(params, id) {
@@ -1871,6 +1945,7 @@ const views = {
       ${order.filter(g => groups[g]).map(g => `<h2 class="sec">${g}</h2><div class="grid">${groups[g].map(al =>
         albumCard(al, g === 'Albums' ? plural(al.track_count, 'song') : releaseKind(al))).join('')}</div>`).join('')}
       ${a.appears_on.length ? `<h2 class="sec">Appears on</h2><div class="grid">${a.appears_on.map(al => albumCard(al)).join('')}</div>` : ''}
+      <div id="similar" data-artist="${a.id}"></div>
       ${a.bio || a.genres ? `<h2 class="sec">About</h2><div class="about">
         ${a.has_image ? `<img src="${coverUrl.artist(a.id)}" alt="">` : ''}<div>
         ${a.genres ? `<div class="genres">${a.genres.split(', ').map(g => `<span class="chip">${esc(g)}</span>`).join('')}</div>` : ''}
@@ -2199,6 +2274,12 @@ function afterRender(name) {
     $('.az') && ($('.az').onclick = e => { const b = e.target.closest('[data-az]'); if (b) jumpToLetter(b.dataset.az); });
   } else S.bigGrid = null;
   if (['album', 'playlist', 'liked', 'mix'].includes(name)) addFindBox();
+  if (name === 'artist' && $('#similar')) {
+    const box = $('#similar');
+    api(`/artists/${box.dataset.artist}/similar`).then(list => {
+      if (box.isConnected && list.length) box.innerHTML = `<h2 class="sec">Similar artists in your library</h2><div class="grid hrow">${list.map(artistCard).join('')}</div>`;
+    }).catch(() => { });
+  }
   if (name === 'podcasts' || name === 'podcast') wirePodcasts();
   if (name === 'playlist') {
     const p = S.openPlaylist, id = p.id;

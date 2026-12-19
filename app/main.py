@@ -384,7 +384,85 @@ def album(album_id: int, user=Depends(current_user)):
             raise HTTPException(404, "Album not found")
         tracks = rows(conn.execute(TRACK_SQL + " WHERE t.album_id=? ORDER BY t.disc_no, t.track_no, t.path",
                                    (user["id"], album_id)))
-    return {**dict(a), "tracks": tracks}
+        more = rows(conn.execute(ALBUM_SQL + " WHERE al.artist_id=? AND al.id<>? GROUP BY al.id "
+                                 "ORDER BY al.year IS NULL, al.year DESC, al.sort_title LIMIT 12", (a["artist_id"], album_id)))
+    return {**dict(a), "tracks": tracks, "more": more}
+
+
+@app.get("/api/artists/{artist_id}/similar")
+def similar_artists(artist_id: int, user=Depends(current_user)):
+    """Artists in your library like this one: sharing its genres, and played around the same time
+    as it (by anyone on this server). Only artists with at least one album of their own."""
+    with db.session() as conn:
+        genres = [r[0] for r in conn.execute(
+            "SELECT LOWER(COALESCE(t.genre, al.genre)) AS g FROM tracks t JOIN albums al ON al.id=t.album_id "
+            "WHERE (t.artist_id=? OR al.artist_id=?) AND g IS NOT NULL AND g<>'' GROUP BY g ORDER BY COUNT(*) DESC LIMIT 3",
+            (artist_id, artist_id))]
+        score: dict[int, float] = {}
+        if genres:
+            q = ",".join("?" * len(genres))
+            for r in conn.execute(
+                    f"SELECT al.artist_id, COUNT(*) FROM tracks t JOIN albums al ON al.id=t.album_id "
+                    f"WHERE LOWER(COALESCE(t.genre, al.genre)) IN ({q}) AND al.artist_id<>? GROUP BY al.artist_id",
+                    (*genres, artist_id)):
+                score[r[0]] = score.get(r[0], 0) + min(r[1], 30) / 30 * 2  # same genre: up to 2 points
+        # Listened to within an hour of this artist (the last 3000 plays of them).
+        for r in conn.execute(
+                "WITH mine AS (SELECT p.user_id, p.played_at FROM plays p JOIN tracks t ON t.id=p.track_id "
+                "  JOIN albums al ON al.id=t.album_id WHERE al.artist_id=? ORDER BY p.played_at DESC LIMIT 3000) "
+                "SELECT al.artist_id, COUNT(*) FROM mine m JOIN plays p ON p.user_id=m.user_id "
+                "  AND p.played_at BETWEEN m.played_at-3600 AND m.played_at+3600 "
+                "JOIN tracks t ON t.id=p.track_id JOIN albums al ON al.id=t.album_id "
+                "WHERE al.artist_id<>? GROUP BY al.artist_id", (artist_id, artist_id)):
+            score[r[0]] = score.get(r[0], 0) + min(r[1], 40) / 40 * 3  # played together: up to 3 points
+        for bad in conn.execute("SELECT id FROM artists WHERE LOWER(name) IN ('various artists', 'unknown artist')"):
+            score.pop(bad[0], None)
+        top = sorted(score, key=lambda k: -score[k])[:12]
+        if not top:
+            return []
+        found = {r["id"]: r for r in rows(conn.execute(
+            f"SELECT a.id, a.name, a.image_path IS NOT NULL AS has_image, COUNT(DISTINCT al.id) AS album_count "
+            f"FROM artists a JOIN albums al ON al.artist_id=a.id WHERE a.id IN ({','.join('?' * len(top))}) GROUP BY a.id", top))}
+    return [found[i] for i in top if i in found]
+
+
+@app.get("/api/tracks/{track_id}/info")
+def track_info(track_id: int, user=Depends(current_user)):
+    """Details about a song's file and your listening, for the Song info window."""
+    with db.session() as conn:
+        t = conn.execute("SELECT t.*, COALESCE(t.artist_credit, a.name) AS artist, al.title AS album "
+                         "FROM tracks t JOIN artists a ON a.id=t.artist_id JOIN albums al ON al.id=t.album_id WHERE t.id=?",
+                         (track_id,)).fetchone()
+        if not t:
+            raise HTTPException(404, "Song not found")
+        mine = conn.execute("SELECT COUNT(*), MIN(played_at), MAX(played_at) FROM plays WHERE user_id=? AND track_id=?",
+                            (user["id"], track_id)).fetchone()
+        everyone = conn.execute("SELECT COUNT(*) FROM plays WHERE track_id=?", (track_id,)).fetchone()[0]
+        liked = conn.execute("SELECT created FROM likes WHERE user_id=? AND track_id=?", (user["id"], track_id)).fetchone()
+        in_playlists = [r[0] for r in conn.execute(
+            "SELECT DISTINCT p.name FROM playlists p JOIN playlist_tracks pt ON pt.playlist_id=p.id "
+            "WHERE p.user_id=? AND pt.track_id=? ORDER BY p.name", (user["id"], track_id))]
+    audio = {}
+    try:
+        import mutagen
+        f = mutagen.File(t["path"])
+        info = getattr(f, "info", None)
+        if info is not None:
+            for key in ("bitrate", "sample_rate", "channels", "bits_per_sample"):
+                v = getattr(info, key, None)
+                if v:
+                    audio[key] = int(v)
+            if getattr(info, "bitrate_mode", None) is not None:
+                audio["vbr"] = "VBR" in str(info.bitrate_mode) or "ABR" in str(info.bitrate_mode)
+    except Exception:
+        pass
+    out = {"id": t["id"], "title": t["title"], "artist": t["artist"], "album": t["album"], "format": (t["format"] or "").upper(),
+           "size": t["size"], "duration": t["duration"], "added_at": t["added_at"], "year": t["year"], "genre": t["genre"],
+           "plays": mine[0], "first_played": mine[1], "last_played": mine[2], "plays_everyone": everyone,
+           "liked_at": liked[0] if liked else None, "playlists": in_playlists, **audio}
+    if user["is_admin"]:
+        out["path"] = playlist_files.relative_path(t["path"])
+    return out
 
 
 @app.get("/api/tracks")
