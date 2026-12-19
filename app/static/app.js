@@ -20,6 +20,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('ws.' + k, JSON.stringify(v)); } catch { } },
 };
 const ICON = {
+  search: '<svg viewBox="0 0 24 24"><path d="M10 4a6 6 0 1 0 3.5 10.9l4.8 4.8 1.4-1.4-4.8-4.8A6 6 0 0 0 10 4zm0 2a4 4 0 1 1 0 8 4 4 0 0 1 0-8z"/></svg>',
   play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',
   pause: '<svg viewBox="0 0 24 24"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>',
   shuffle: '<svg viewBox="0 0 24 24"><path d="M16 3h5v5l-1.8-1.8-4.4 4.4-1.4-1.4 4.4-4.4zM3 5.6 4.4 4.2l15.4 15.4L21 18v5h-5l1.8-1.8L3 6.4zm0 12 5.3-5.3 1.4 1.4L4.4 19z"/></svg>',
@@ -1804,11 +1805,12 @@ const views = {
       const types = [['', 'All'], ['album', 'Albums'], ['single', 'Singles & EPs'], ['compilation', 'Compilations'], ['live', 'Live'], ['soundtrack', 'Soundtracks']];
       extra = `<span class="type-chips">${types.map(([v, l]) => `<a class="chip small ${v === type ? 'active' : ''}" href="#/library/albums?sort=${sort}${v ? '&type=' + v : ''}">${l}</a>`).join('')}</span>`
         + sortSelect(['recent:Recently added', 'name:Name', 'artist:Artist', 'year:Year', 'random:Random'], sort, 'albums');
-      body = albums.length ? `<div class="grid">${albums.map(a => albumCard(a)).join('')}</div>`
+      const letterOf = { name: a => a.sort_title || a.title, artist: a => a.artist_sort || a.artist }[sort];
+      body = albums.length ? bigGrid(albums, a => albumCard(a), letterOf)
         : type ? '<div class="empty"><h3>Nothing here</h3><p>Release types come from the online lookup; unmatched albums only show under “All”.</p></div>' : emptyLib();
     } else if (tab === 'artists') {
       const artists = await api('/artists');
-      body = artists.length ? `<div class="grid">${artists.map(artistCard).join('')}</div>` : emptyLib();
+      body = artists.length ? bigGrid(artists, artistCard, a => a.sort_name || a.name) : emptyLib();
     } else if (tab === 'songs') {
       const sort = params.get('sort') || store.get('songSort', 'artist');
       store.set('songSort', sort);
@@ -2123,6 +2125,66 @@ function pollScan() {
 }
 const emptyLib = () => `<div class="empty"><h3>Nothing here yet</h3><p>Add music to your music folder${S.me.is_admin ? ' and run a scan from <a href="#/settings"><u>Settings</u></a>' : ''}.</p></div>`;
 const sortSelect = (opts, val, tab) => `<select data-sort-tab="${tab}">${opts.map(o => { const [v, l] = o.split(':'); return `<option value="${v}" ${v === val ? 'selected' : ''}>${l}</option>`; }).join('')}</select>`;
+// ------------------------------------------------------------------ big grids, A–Z, find in list
+// Thousands of cards take a while to build on a phone: show the first screenful at once and add the
+// rest in small batches in the background. Sorted grids also get an A–Z bar to jump to a letter.
+const GRID_FIRST = 72, GRID_BATCH = 240;
+function letterFor(name) {
+  const c = String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().charAt(0).toUpperCase();
+  return c >= 'A' && c <= 'Z' ? c : '#';
+}
+function bigGrid(items, render, letterOf) {
+  const letters = letterOf ? items.map(it => letterFor(letterOf(it))) : null;
+  S.bigGrid = { items, render, letters, done: Math.min(GRID_FIRST, items.length) };
+  const az = letters && items.length > 40 ? `<nav class="az" aria-label="Jump to letter">${[...'#ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map(L =>
+    `<button data-az="${L}" ${letters.includes(L) ? '' : 'disabled'}>${L}</button>`).join('')}</nav>` : '';
+  return `${az}<div class="grid" id="big-grid">${items.slice(0, S.bigGrid.done).map(render).join('')}</div>`;
+}
+function fillBigGrid(all = false) {
+  const g = S.bigGrid, el = $('#big-grid');
+  if (!g || !el || g.done >= g.items.length) return;
+  const step = () => {
+    if (S.bigGrid !== g || !el.isConnected) return;  // the page changed meanwhile
+    const end = all ? g.items.length : Math.min(g.items.length, g.done + GRID_BATCH);
+    el.insertAdjacentHTML('beforeend', g.items.slice(g.done, end).map(g.render).join(''));
+    g.done = end;
+    if (g.done < g.items.length) (window.requestIdleCallback || setTimeout)(step, { timeout: 120 });
+  };
+  step();
+}
+function jumpToLetter(L) {
+  const g = S.bigGrid; if (!g?.letters) return;
+  const i = g.letters.indexOf(L); if (i < 0) return;
+  if (i >= g.done) fillBigGrid(true);
+  const card = $('#big-grid').children[i];
+  const main = $('#main');
+  main.scrollTo({ top: card.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop - 90, behavior: 'auto' });
+}
+// A box that narrows a long song list (playlist, Liked Songs, album, mix) as you type.
+function addFindBox() {
+  const list = $$('#view .tracks').find(t => t.querySelectorAll('.tr[data-list]').length >= 12);
+  const actions = list && $('#view .actions');
+  if (!actions || actions.querySelector('.find')) return;
+  const id = list.querySelector('.tr[data-list]').dataset.list;
+  actions.insertAdjacentHTML('beforeend', `<label class="find" title="Find in this list">${ICON.search}<input type="search" placeholder="Find in list" aria-label="Find in this list"></label>`);
+  const input = actions.querySelector('.find input');
+  input.oninput = debounce(() => {
+    const q = input.value.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const items = S.lists[id]?.items || [];
+    let shown = 0;
+    list.querySelectorAll('.tr[data-list]').forEach(r => {
+      const it = items[+r.dataset.i];
+      const hay = it ? `${it.title} ${it.sub || ''} ${it.album || ''}`.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '') : '';
+      const hit = !q || hay.includes(q);
+      r.classList.toggle('filtered-out', !hit); shown += hit;
+    });
+    list.classList.toggle('filtering', !!q);
+    let none = list.parentElement.querySelector('.find-none');
+    if (q && !shown) { if (!none) list.insertAdjacentHTML('afterend', '<p class="find-none muted">No songs match.</p>'); }
+    else none?.remove();
+  }, 120);
+}
+
 const listActions = (listId, queueBtn = true) => `<div class="actions">
   <button class="fab big" data-act="play-list" data-list="${listId}" title="Play">${ICON.play}</button>
   <button class="icon-btn big" data-act="shuffle-list" data-list="${listId}" title="Shuffle">${ICON.shuffle}</button>
@@ -2132,6 +2194,11 @@ function uniqueAlbums(tracks) { const seen = new Set(); return tracks.filter(t =
 
 // view-specific wiring after render
 function afterRender(name) {
+  if ($('#big-grid')) {
+    fillBigGrid(!!RESTORE?.top);  // coming back: build it all so the old spot exists
+    $('.az') && ($('.az').onclick = e => { const b = e.target.closest('[data-az]'); if (b) jumpToLetter(b.dataset.az); });
+  } else S.bigGrid = null;
+  if (['album', 'playlist', 'liked', 'mix'].includes(name)) addFindBox();
   if (name === 'podcasts' || name === 'podcast') wirePodcasts();
   if (name === 'playlist') {
     const p = S.openPlaylist, id = p.id;

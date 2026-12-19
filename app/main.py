@@ -113,7 +113,7 @@ LEFT JOIN likes l ON l.track_id = t.id AND l.user_id = ?
 
 ALBUM_SQL = """
 SELECT al.id, al.title, al.year, al.added_at, al.release_type, al.secondary_types, al.label, al.genre,
-       al.release_date, al.mb_status, al.mb_release_id, a.id AS artist_id, a.name AS artist,
+       al.release_date, al.mb_status, al.mb_release_id, al.sort_title, a.id AS artist_id, a.name AS artist, a.sort_name AS artist_sort,
        COUNT(t.id) AS track_count, COALESCE(SUM(t.duration), 0) AS duration
 FROM albums al JOIN artists a ON a.id = al.artist_id JOIN tracks t ON t.album_id = al.id
 """
@@ -336,7 +336,7 @@ def home(user=Depends(current_user)):
 def artists(user=Depends(current_user)):
     with db.session() as conn:
         return rows(conn.execute(
-            "SELECT a.id, a.name, a.artist_type, a.image_path IS NOT NULL AS has_image, COUNT(DISTINCT al.id) AS album_count "
+            "SELECT a.id, a.name, a.sort_name, a.artist_type, a.image_path IS NOT NULL AS has_image, COUNT(DISTINCT al.id) AS album_count "
             "FROM artists a JOIN albums al ON al.artist_id = a.id GROUP BY a.id "
             "ORDER BY COALESCE(a.sort_name, a.name) COLLATE NOCASE"))
 

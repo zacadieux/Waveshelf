@@ -664,3 +664,22 @@ body.selecting .tracks .tr { user-select: none; -webkit-user-select: none; }
 @media (prefers-reduced-motion: reduce) { #sel-bar { animation: none; } }
 .hist-day { font-size: 18px; margin: 26px 0 8px; color: var(--paper); }
 .hist-day:first-child { margin-top: 0; }
+
+/* ---------------------------------------------------------------- A–Z bar, find in list */
+.az { position: fixed; right: 6px; top: 50%; transform: translateY(-50%); z-index: 15; display: flex; flex-direction: column; gap: 0;
+  padding: 6px 2px; border-radius: 14px; background: rgba(20, 16, 12, .55); backdrop-filter: blur(6px); }
+.az button { width: 24px; height: 19px; border: 0; background: none; color: var(--brass); font: 700 11px/19px inherit; font-family: inherit; cursor: pointer; padding: 0; border-radius: 6px; }
+.az button:hover, .az button:focus-visible { background: var(--brass); color: var(--brass-ink); outline: none; }
+.az button:disabled { color: var(--dust); opacity: .35; cursor: default; background: none; }
+@media (max-height: 640px) { .az button { height: 15px; line-height: 15px; font-size: 10px; } }
+@media (max-width: 860px) { .az { right: 2px; top: calc(50% - 30px); padding: 4px 0; } .az button { width: 20px; height: 17px; line-height: 17px; } }
+body:has(.az) #view { padding-right: 18px; }
+.find { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; padding: 0 12px; height: 36px; border-radius: 18px;
+  background: var(--raised); border: 1px solid var(--grain); color: var(--dust); }
+.find:focus-within { border-color: var(--brass); color: var(--paper); }
+.find svg { width: 16px; height: 16px; fill: currentColor; flex: none; }
+.find input { border: 0; background: none; color: var(--paper); font: inherit; font-size: 14px; width: 150px; outline: none; }
+.find input::-webkit-search-cancel-button { filter: invert(.7); }
+.tracks .tr.filtered-out { display: none; }
+.find-none { padding: 18px 4px; }
+@media (max-width: 560px) { .find { margin-left: 0; flex: 1 1 100%; order: 9; } .find input { width: 100%; } }
