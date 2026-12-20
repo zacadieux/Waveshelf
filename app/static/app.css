@@ -708,3 +708,63 @@ body:has(#np-sheet:not(.hidden)) #queue-panel { z-index: 45; top: 16px; bottom: 
 .grid.hrow > .card { scroll-snap-align: start; content-visibility: visible; }
 .sec a { color: inherit; text-decoration: underline; text-decoration-color: var(--brass); text-underline-offset: 4px; }
 .sec > span > a { font: inherit; color: inherit; letter-spacing: inherit; text-transform: none; }
+
+/* ================================================================ cleaner look
+   Fewer props, more room: tiles stand on their own (no shelf planks), softer corners and shadows,
+   one label per tile, the record behind album covers retired, and the full-screen player shows the cover. */
+.grid { column-gap: 22px; row-gap: 28px; grid-template-columns: repeat(auto-fill, minmax(164px, 1fr)); }
+.card { padding: 0; }
+.card .art { margin-bottom: 12px; }
+.card .art::after { display: none; }
+.card img { border-radius: 8px; box-shadow: 0 8px 22px -12px rgba(0, 0, 0, .7); }
+.card:hover img { transform: translateY(-3px); }
+.card.round-art img { box-shadow: 0 8px 22px -12px rgba(0, 0, 0, .7); }
+.card .t { font-size: 14.5px; }
+.card .hover-play { right: 8px; bottom: 8px; }
+.card:hover .hover-play, .card:focus-within .hover-play { transform: none; }
+.card .mix-name { display: none; }          /* the name is right underneath */
+.mix-sleeve .mix-name { display: block; }   /* but keep it on the mix's own page */
+.grid.hrow { column-gap: 18px; }
+
+.vinyl { display: none; }
+.sleeve.with-vinyl { margin-right: 0; }
+.sleeve-art { border-radius: 10px; box-shadow: 0 24px 50px -20px rgba(0, 0, 0, .8); }
+.hero { gap: 32px; }
+.hero::before { opacity: .7; }
+
+.quick a { border-radius: 12px; border-color: transparent; background: rgba(255, 255, 255, .045); }
+.quick a:hover { border-color: transparent; background: rgba(255, 255, 255, .08); }
+.quick-new { border: 1px dashed var(--grain) !important; }
+
+.panel { border-radius: 16px; }
+.fab { box-shadow: 0 8px 20px -6px rgba(0, 0, 0, .55); }
+.fab:active { box-shadow: 0 4px 10px -4px rgba(0, 0, 0, .55); }
+
+/* full-screen player: big cover (unless the turntable is chosen) */
+body:not(.np-turntable) .sh-platter { background: none; box-shadow: none; padding: 0; border-radius: 14px; }
+body:not(.np-turntable) .sh-record { background: none; border-radius: 14px; animation: none; box-shadow: none; }
+body:not(.np-turntable) .sh-record::after, body:not(.np-turntable) .sh-arm { display: none; }
+body:not(.np-turntable) #sh-cover { inset: 0; width: 100%; height: 100%; border-radius: 14px; box-shadow: 0 30px 70px -24px rgba(0, 0, 0, .85); transition: transform .3s ease; }
+body:not(.np-turntable):not(.playing) #sh-cover { transform: scale(.94); }
+
+/* phones: filter chips scroll sideways on one line instead of stacking */
+@media (max-width: 860px) {
+  .tabs:not(:has(select)) { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: -16px; margin-right: -16px; padding: 0 16px; }
+  .tabs:not(:has(select))::-webkit-scrollbar { display: none; }
+  .tabs:not(:has(select)) .chip { flex: none; }
+  .grid { column-gap: 14px; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) { body:not(.np-turntable) #sh-cover { transition: none; } }
+.tabs + .tab-tools { margin-top: -18px; }
+.type-chips { display: flex; gap: 8px; flex-wrap: wrap; }
+.mix-art { gap: 0; }
+.card .mix-art img { border-radius: 0; box-shadow: none; transform: none !important; }
+.card .art:has(.mix-art) { border-radius: 8px; overflow: hidden; box-shadow: 0 8px 22px -12px rgba(0, 0, 0, .7); transition: transform .18s ease; }
+.card:hover .art:has(.mix-art) { transform: translateY(-3px); }
+@media (max-width: 860px) {
+  .tab-tools { flex-wrap: wrap; }
+  .type-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; width: calc(100% + 32px); margin: 0 -16px; padding: 0 16px; }
+  .type-chips::-webkit-scrollbar { display: none; }
+  .type-chips .chip { flex: none; }
+}
+@media (min-width: 861px) { .tab-tools .type-chips { border-left: 0; padding-left: 0; margin-left: 0; } }

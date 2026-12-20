@@ -1927,7 +1927,8 @@ const views = {
       extra = `<span class="pl-tools"><button class="btn small" data-act="new-smart">✦ New smart playlist</button>
         <button class="btn small" data-act="import-playlist" title="Bring in a playlist (.m3u or .m3u8) from another music player">Import playlist file</button></span>`;
     }
-    return `<h1 class="page">Your Library</h1><div class="tabs">${tabs}${extra}</div>${body}`;
+    // Section tabs on one row; the filters and sort for that section on their own row underneath.
+    return `<h1 class="page">Your Library</h1><div class="tabs">${tabs}</div>${extra ? `<div class="tabs tab-tools">${extra}</div>` : ''}${body}`;
   },
 
   async album(params, id) {
@@ -2072,6 +2073,8 @@ const views = {
         .map(([v, l]) => `<option value="${v}" ${v === q ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
         <label class="auto-dl level-row"><input type="checkbox" id="level" ${S.settings.level === false ? '' : 'checked'}><span class="switch" aria-hidden="true"></span>
           <span><b>Volume leveling</b><br><small class="muted">Turns down songs that are much louder than the rest, so you don't have to reach for the volume between tracks.</small></span></label>
+        <div class="form-row"><label style="flex:1">Full-screen player<br><small class="muted">Show the album cover large, or on a spinning record.</small></label>
+          <select id="np-style"><option value="art">Album cover</option><option value="turntable" ${S.settings.npStyle === 'turntable' ? 'selected' : ''}>Turntable</option></select></div>
         ${NATIVE ? '' : '<p class="hint" style="margin:10px 0 0">Waveshelf for Android plays in the background with lock-screen controls: <a href="https://github.com/zacadieux/Waveshelf/releases" target="_blank" rel="noopener"><u>download it from GitHub</u></a>.</p>'}
         <p class="keys"><kbd>Space</kbd> play or pause <kbd>←</kbd><kbd>→</kbd> skip 10 seconds <kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> previous or next song <kbd>/</kbd> search <button class="btn small" data-act="shortcuts">All shortcuts</button></p></div>
       <div class="panel" id="lb-panel"><h3>ListenBrainz</h3><p class="muted">Loading…</p></div>`;
@@ -2537,6 +2540,7 @@ function wireSettings() {
     };
   }
   $('#logout').onclick = async () => { await api('/logout', { method: 'POST' }); audio.pause(); localStorage.removeItem('ws.queue'); location.reload(); };
+  $('#np-style').onchange = e => { S.settings.npStyle = e.target.value; store.set('settings', S.settings); applyLook(); };
   $('#level').onchange = e => { S.settings.level = e.target.checked; store.set('settings', S.settings); applyVolume(); persistQueue(); toast(e.target.checked ? 'Volume leveling on' : 'Volume leveling off'); };
   $('#quality').onchange = e => { S.settings.quality = e.target.value; store.set('settings', S.settings); toast('Applies from the next song'); };
   $('#pw-form').onsubmit = async e => {
@@ -2573,6 +2577,10 @@ document.addEventListener('click', async e => {
 
 // ------------------------------------------------------------------ router
 let routeSeq = 0;
+// The full-screen player shows the album cover by default; the turntable is a choice in Settings.
+function applyLook() { document.body.classList.toggle('np-turntable', S.settings.npStyle === 'turntable'); }
+applyLook();
+
 // ------------------------------------------------------------------ scroll memory
 // Going back (or forward) returns a page to where it was left. Each history entry gets a key; a page
 // opened by a link has no saved spot and starts at the top.
