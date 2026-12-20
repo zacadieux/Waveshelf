@@ -48,7 +48,12 @@ jobs:
       - name: Load the signing key
         env:
           KEYSTORE_B64: ${{ secrets.WAVESHELF_KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.WAVESHELF_KEYSTORE_PASSWORD }}
         run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::The WAVESHELF_KEYSTORE secret is set but WAVESHELF_KEYSTORE_PASSWORD is missing or empty. Add it under Settings > Secrets and variables > Actions > Secrets (spelled exactly like that)."
+            exit 1
+          fi
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/waveshelf.jks"
             echo "WAVESHELF_KEYSTORE_FILE=$RUNNER_TEMP/waveshelf.jks" >> "$GITHUB_ENV"
