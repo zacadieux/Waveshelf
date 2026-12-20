@@ -63,7 +63,9 @@ object Updater {
                 result.onSuccess { rel ->
                     val current = BuildConfig.VERSION_NAME
                     when {
-                        rel == null || !isNewer(rel.version, current) ->
+                        rel == null ->
+                            if (manual) toast(a, "No app updates have been published yet. You have version $current.")
+                        !isNewer(rel.version, current) ->
                             if (manual) toast(a, "Waveshelf is up to date (version $current).")
                         !manual && Prefs.of(a).getString("skipped_version", null) == rel.version -> Unit
                         else -> offer(a, rel)

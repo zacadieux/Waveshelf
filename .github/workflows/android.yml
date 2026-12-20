@@ -74,8 +74,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ -z "$WAVESHELF_KEYSTORE_FILE" ]; then
-            echo "::error::Releases must be signed with the Waveshelf key. Add the WAVESHELF_KEYSTORE and WAVESHELF_KEYSTORE_PASSWORD secrets."
-            exit 1
+            # Without the key here, releases are built and published from a computer that has it
+            # (android/publish-release.sh); a debug-signed build must never be published.
+            echo "::notice::No signing key in this repository's secrets, so this build isn't published. Use android/publish-release.sh."
+            exit 0
+          fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "::notice::$GITHUB_REF_NAME is already published; leaving it as it is."
+            exit 0
           fi
           awk -v v="## $WAVESHELF_VERSION" '$0==v{f=1;next} /^## /{f=0} f' android/CHANGELOG.md > notes.md
           [ -s notes.md ] || echo "Waveshelf for Android $WAVESHELF_VERSION" > notes.md

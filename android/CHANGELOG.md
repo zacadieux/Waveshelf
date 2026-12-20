@@ -1,5 +1,9 @@
 # Waveshelf for Android — changes
 
+## 1.2.1
+- App updates are published again: this version and later ones are offered by the built-in updater (Settings → Check for updates).
+- "Check for updates" says so when nothing has been published yet, instead of "up to date".
+
 ## 1.2.0
 - Downloads work in the app: exported playlists and backups are saved to your Downloads folder.
 - Choosing a file works in the app, for importing a playlist file from another player.
