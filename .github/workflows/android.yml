@@ -55,8 +55,17 @@ jobs:
             exit 1
           fi
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/waveshelf.jks"
+            echo "$KEYSTORE_B64" | tr -d ' \r\n\t' | base64 -d > "$RUNNER_TEMP/waveshelf.jks"
             echo "WAVESHELF_KEYSTORE_FILE=$RUNNER_TEMP/waveshelf.jks" >> "$GITHUB_ENV"
+            # Copying the password (especially on a phone) can add invisible characters such as a
+            # non-breaking or zero-width space or a line break; the key's password never has them.
+            CLEAN="$(python3 -c 'import os,re; print(re.sub(r"[\s\u00a0\u200b-\u200d\u2060\ufeff]", "", os.environ["KEYSTORE_PASSWORD"]), end="")')"
+            echo "::add-mask::$CLEAN"
+            if ! python3 -c 'import sys; sys.exit(0 if sys.argv[1].isascii() else 1)' "$CLEAN"; then
+              echo "::error::WAVESHELF_KEYSTORE_PASSWORD contains a character that isn't plain text (perhaps a curly quote). Paste it again from the secrets file."
+              exit 1
+            fi
+            echo "WAVESHELF_KEYSTORE_PASSWORD=$CLEAN" >> "$GITHUB_ENV"
             echo "Signing with the Waveshelf release key."
           else
             echo "::warning::WAVESHELF_KEYSTORE secret not set - this test build is signed with a throwaway debug key."
@@ -64,9 +73,7 @@ jobs:
 
       - name: Build
         working-directory: android
-        env:
-          WAVESHELF_KEYSTORE_PASSWORD: ${{ secrets.WAVESHELF_KEYSTORE_PASSWORD }}
-        run: |
+        run: |  # the cleaned key password comes from the step above
           chmod +x gradlew
           ./gradlew --no-daemon --stacktrace assembleRelease
 
