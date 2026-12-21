@@ -225,15 +225,21 @@ def _terms(query: str) -> tuple[str, tuple[str, ...]]:
     return q, tuple(t for t in q.split() if t)
 
 
+@functools.lru_cache(maxsize=60_000)
+def _haystack(name, *others) -> tuple[str, str, str]:
+    """A row's folded text, kept between searches (the library rarely changes)."""
+    fname = fold(name)
+    hay = " ".join([fname] + [fold(o) for o in others if o])
+    return fname, hay, hay.replace(" ", "")
+
+
 def search_score(query, name, *others) -> int:
     """0 if this row doesn't match. Every word of the query must appear somewhere (name, artist,
     album…), in any order, ignoring accents/punctuation ("acdc" finds "AC/DC"). Higher = better."""
     q, terms = _terms(query or "")
     if not terms:
         return 0
-    fname = fold(name)
-    hay = " ".join([fname] + [fold(o) for o in others if o])
-    squashed = hay.replace(" ", "")
+    fname, hay, squashed = _haystack(name, *others)
     for term in terms:
         if term not in hay and term not in squashed:
             return 0
@@ -266,6 +272,13 @@ def connect() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=30000")
+    # WAL with synchronous=NORMAL is still safe from corruption, but a write no longer waits for the
+    # disk to flush (a crash can lose at most the last moment's writes). A bigger page cache, memory-
+    # mapped reads and in-memory temp tables speed up the big library queries.
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA cache_size=-32000")      # ~32 MB per connection
+    conn.execute("PRAGMA mmap_size=268435456")    # up to 256 MB
+    conn.execute("PRAGMA temp_store=MEMORY")
     return conn
 
 

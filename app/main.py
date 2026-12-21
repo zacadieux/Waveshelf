@@ -624,12 +624,18 @@ def listenbrainz_disconnect(user=Depends(current_user)):
     return {"ok": True}
 
 
+# Covers rarely change: keep them a day and, after that, show the kept copy at once while checking for a
+# new one in the background (a changed cover shows on the next visit). Was 10 minutes, which made a
+# big Albums page ask for every cover again.
+COVER_CACHE = "private, max-age=86400, stale-while-revalidate=604800"
+
+
 def _cover_file(path: str, size: int | None) -> FileResponse:
     if size != 0:  # s=0 asks for the original file
         thumb = images.thumbnail(path, images.pick_size(size))
         if thumb:
-            return FileResponse(thumb, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
-    return FileResponse(path, headers={"Cache-Control": "private, max-age=600"})
+            return FileResponse(thumb, media_type="image/jpeg", headers={"Cache-Control": COVER_CACHE})
+    return FileResponse(path, headers={"Cache-Control": COVER_CACHE})
 
 
 @app.get("/api/covers/album/{album_id}")
@@ -663,7 +669,7 @@ def podcast_cover(podcast_id: int, user=Depends(current_user)):
     with db.session() as conn:
         p = conn.execute("SELECT title, image_url FROM podcasts WHERE id=?", (podcast_id,)).fetchone()
     if p and p["image_url"]:
-        return RedirectResponse(p["image_url"], headers={"Cache-Control": "private, max-age=600"})
+        return RedirectResponse(p["image_url"], headers={"Cache-Control": COVER_CACHE})
     return placeholder_svg(p["title"] if p and p["title"] else "Podcast", f"pod{podcast_id}")
 
 
@@ -687,7 +693,7 @@ def playlist_cover(playlist_id: int, s: int | None = None, user=Depends(current_
     if len(covers) >= 4 and s != 0:
         tile = images.mosaic(covers, images.pick_size(s))
         if tile:
-            return FileResponse(tile, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
+            return FileResponse(tile, media_type="image/jpeg", headers={"Cache-Control": COVER_CACHE})
     if covers:
         return _cover_file(covers[0], s)
     return placeholder_svg(p["name"] if p else "Playlist", f"pl{playlist_id}")
@@ -1742,12 +1748,24 @@ class Delivery:
             return await self.app(scope, receive, send)
         outer = send
 
+        path = scope.get("path", "")
+        # The app's own files: app.js/app.css are linked with ?v=<their hash>, so a copy can be kept
+        # until they change; fonts and icons never change. Saves a round trip per file on every start.
+        static_cache = None
+        if path.startswith("/static/"):
+            versioned = b"v=" in scope.get("query_string", b"")
+            static_cache = b"public, max-age=31536000, immutable" if versioned or path.startswith("/static/fonts/") \
+                else b"public, max-age=86400, stale-while-revalidate=604800"
+
         async def send(message):  # safer defaults on every response
             if message["type"] == "http.response.start":
-                have = {k.lower() for k, _ in message.get("headers", [])}
-                message = {**message, "headers": list(message.get("headers", [])) + [h for h in self.SECURITY if h[0] not in have]}
+                headers = list(message.get("headers", []))
+                have = {k.lower() for k, _ in headers}
+                headers += [h for h in self.SECURITY if h[0] not in have]
+                if static_cache and b"cache-control" not in have:
+                    headers.append((b"cache-control", static_cache))
+                message = {**message, "headers": headers}
             await outer(message)
-        path = scope.get("path", "")
         media = path.endswith("/stream") or path.startswith("/api/covers/") or path.startswith("/static/fonts/")
         target = self.app if media else self.gzip
         if path.startswith("/static/") and (b"v=" in scope.get("query_string", b"") or path.startswith("/static/fonts/")):

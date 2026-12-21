@@ -1342,7 +1342,7 @@ function paintSelection() {
 async function selAction(a, btn) {
   const items = selItems().filter(x => x.type === 'track');
   if (a === 'clear') return clearSelection();
-  if (a === 'all') { const l = S.lists[SEL.list]; l.items.forEach((_, i) => SEL.idx.add(i)); return paintSelection(); }
+  if (a === 'all') { const l = S.lists[SEL.list]; ensureRows(SEL.list); l.items.forEach((_, i) => SEL.idx.add(i)); return paintSelection(); }
   if (!items.length) return;
   if (a === 'play') { playItems(items, 0); return clearSelection(); }
   if (a === 'next') { playNext(items); return clearSelection(); }
@@ -1555,9 +1555,31 @@ function trackList(tracks, { showAlbum = true, showCover = true, numbering = 'in
       <button class="icon-btn heart ${t.liked ? 'on' : ''}" data-act="like" title="Like">${t.liked ? '♥' : '♡'}</button>
       <div class="dur">${fmt(t.duration)}</div>
       <button class="icon-btn more" data-act="more" title="More">⋯</button></div>`;
-  }).join('');
+  });
+  // Long lists (a big Liked Songs, a huge playlist): show the first rows now, add the rest in the background.
+  let first = rows;
+  if (rows.length > ROWS_LONG) { first = rows.slice(0, ROWS_FIRST); PENDING_ROWS.set(listId, rows.slice(ROWS_FIRST)); }
   return `<div class="tracks ${showAlbum ? '' : 'no-album'}" data-listid="${listId}">
-    ${rows}</div>`;
+    ${first.join('')}</div>`;
+}
+const ROWS_LONG = 300, ROWS_FIRST = 120, ROWS_BATCH = 400;
+const PENDING_ROWS = new Map();  // list id -> rows still to add
+function appendRows(id, all) {
+  const rest = PENDING_ROWS.get(id), box = $(`.tracks[data-listid="${id}"]`);
+  if (!rest || !box) { PENDING_ROWS.delete(id); return; }
+  const take = all ? rest.length : Math.min(ROWS_BATCH, rest.length);
+  box.insertAdjacentHTML('beforeend', rest.splice(0, take).join(''));
+  if (!rest.length) PENDING_ROWS.delete(id);
+  if (SEL.list === id) paintSelection();
+}
+function ensureRows(id) { if (PENDING_ROWS.has(id)) appendRows(id, true); }
+function flushRows(all = false) {
+  for (const id of [...PENDING_ROWS.keys()]) {
+    if (!$(`.tracks[data-listid="${id}"]`)) { PENDING_ROWS.delete(id); continue; }
+    if (all) { ensureRows(id); continue; }
+    const step = () => { if (!PENDING_ROWS.has(id)) return; appendRows(id); if (PENDING_ROWS.has(id)) (window.requestIdleCallback || setTimeout)(step, { timeout: 150 }); };
+    (window.requestIdleCallback || setTimeout)(step, { timeout: 150 });
+  }
 }
 
 function episodeRow(e, { showPodcast = false, compact = false } = {}) {
@@ -2273,6 +2295,7 @@ function addFindBox() {
   actions.insertAdjacentHTML('beforeend', `<label class="find" title="Find in this list">${ICON.search}<input type="search" placeholder="Find in list" aria-label="Find in this list"></label>`);
   const input = actions.querySelector('.find input');
   input.oninput = debounce(() => {
+    ensureRows(id);
     const q = input.value.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     const items = S.lists[id]?.items || [];
     let shown = 0;
@@ -2298,6 +2321,7 @@ function uniqueAlbums(tracks) { const seen = new Set(); return tracks.filter(t =
 
 // view-specific wiring after render
 function afterRender(name) {
+  flushRows(!!RESTORE?.top);  // coming back: build all rows so the saved spot exists
   if ($('#big-grid')) {
     fillBigGrid(!!RESTORE?.top);  // coming back: build it all so the old spot exists
     $('.az') && ($('.az').onclick = e => { const b = e.target.closest('[data-az]'); if (b) jumpToLetter(b.dataset.az); });
@@ -2625,6 +2649,7 @@ async function route() {
   hideMenu();
   if (!$('#modal-wrap').classList.contains('hidden')) closeModal();
   clearSelection();
+  PENDING_ROWS.clear();
   S.lists = {};
   try {
     const html = await view(params, parts[1], parts[2]);
