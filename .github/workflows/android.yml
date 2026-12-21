@@ -59,7 +59,7 @@ jobs:
             echo "WAVESHELF_KEYSTORE_FILE=$RUNNER_TEMP/waveshelf.jks" >> "$GITHUB_ENV"
             # Copying the password (especially on a phone) can add invisible characters such as a
             # non-breaking or zero-width space or a line break; the key's password never has them.
-            CLEAN="$(python3 -c 'import os,re; print(re.sub(r"[\s\u00a0\u200b-\u200d\u2060\ufeff]", "", os.environ["KEYSTORE_PASSWORD"]), end="")')"
+            CLEAN="$(python3 -c 'import os,re; p=re.sub(r"[\s\u00a0\u200b-\u200d\u2060\ufeff]", "", os.environ["KEYSTORE_PASSWORD"]); p=re.sub(r"^(?i:value):", "", p); print(p, end="")')"
             echo "::add-mask::$CLEAN"
             if ! python3 -c 'import sys; sys.exit(0 if sys.argv[1].isascii() else 1)' "$CLEAN"; then
               echo "::error::WAVESHELF_KEYSTORE_PASSWORD contains a character that isn't plain text (perhaps a curly quote). Paste it again from the secrets file."
