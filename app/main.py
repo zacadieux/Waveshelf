@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import artists as artist_merge, auth, backup, config, db, dedupe, edits, flags, images, loudness, lyrics, mixes, releases, metadata, playlist_files, podcast_sources, podcasts, scanner, scrobble, smart
+from . import artists as artist_merge, auth, backup, config, db, dedupe, edits, flags, images, loudness, lyrics, mixes, releases, metadata, music_requests, playlist_files, podcast_sources, podcasts, scanner, scrobble, smart
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -69,6 +69,7 @@ async def lifespan(_app):
     threading.Thread(target=podcasts.trim_all, daemon=True).start()  # apply the episode limit to existing shows
     threading.Thread(target=artist_merge.run, daemon=True).start()  # merge artist spellings already in the library
     scrobble.start()  # sends listens still waiting from before a restart
+    music_requests.start()  # carries on with requests left from before a restart
     # Hooks that only matter when files changed skip quiet rescans.
     scanner.after_scan.append(lambda: scanner.status.get("changed") and flags.tidy())
     scanner.after_scan.append(loudness.start)
@@ -281,7 +282,8 @@ def logout(request: Request):
 def me(user=Depends(current_user)):
     with db.session() as conn:
         lb = conn.execute("SELECT lb_token IS NOT NULL FROM users WHERE id=?", (user["id"],)).fetchone()
-    return {**user, "is_admin": bool(user["is_admin"]), "transcoding": bool(FFMPEG), "listenbrainz": bool(lb and lb[0])}
+    return {**user, "is_admin": bool(user["is_admin"]), "transcoding": bool(FFMPEG), "listenbrainz": bool(lb and lb[0]),
+            "requests": config.REQUESTS}
 
 
 class PasswordChange(BaseModel):
@@ -581,6 +583,85 @@ def history(before: int | None = None, limit: int = 100, user=Depends(current_us
         tracks = {t["id"]: t for t in _tracks_by_ids(conn, list(dict.fromkeys(p["track_id"] for p in plays)), user["id"])}
     items = [{**tracks[p["track_id"]], "played_at": p["played_at"]} for p in plays if p["track_id"] in tracks]
     return {"items": items, "more": len(plays) == limit, "next_before": plays[-1]["played_at"] if plays else None}
+
+
+# ---------------------------------------------------------------- requests (download from YouTube Music)
+class RequestIn(BaseModel):
+    kind: str
+    source_id: str
+    title: str | None = None
+    artist: str | None = None
+    album: str | None = None
+    year: str | None = None
+    cover_url: str | None = None
+
+
+def _requests_on():
+    if not config.REQUESTS:
+        raise HTTPException(404, "Requests are turned off on this server.")
+
+
+@app.get("/api/requests/search")
+def requests_search(q: str, kind: str = "album", user=Depends(current_user)):
+    _requests_on()
+    try:
+        return {"results": music_requests.search(q, kind)}
+    except Exception as exc:
+        raise HTTPException(503, str(exc) or "YouTube Music isn't answering right now. Try again in a minute.")
+
+
+@app.get("/api/requests")
+def requests_list(user=Depends(current_user)):
+    _requests_on()
+    return {"items": music_requests.listing(user), "need_approval": config.REQUESTS_NEED_APPROVAL and not user["is_admin"]}
+
+
+@app.post("/api/requests")
+def requests_create(body: RequestIn, user=Depends(current_user)):
+    _requests_on()
+    try:
+        return music_requests.create(user, body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+def _own_request(rid: int, user) -> dict:
+    r = music_requests.get(rid)
+    if not r or (r["user_id"] != user["id"] and not user["is_admin"]):
+        raise HTTPException(404, "Request not found")
+    return r
+
+
+@app.post("/api/requests/{rid}/approve")
+def requests_approve(rid: int, user=Depends(admin_user)):
+    r = _own_request(rid, user)
+    if r["status"] in ("waiting", "denied", "failed"):
+        music_requests.set_status(rid, "queued")
+    return music_requests.get(rid)
+
+
+@app.post("/api/requests/{rid}/deny")
+def requests_deny(rid: int, user=Depends(admin_user)):
+    r = _own_request(rid, user)
+    if r["status"] in ("waiting", "queued"):
+        music_requests.set_status(rid, "denied")
+    return music_requests.get(rid)
+
+
+@app.post("/api/requests/{rid}/retry")
+def requests_retry(rid: int, user=Depends(current_user)):
+    r = _own_request(rid, user)
+    if r["status"] == "failed":
+        music_requests.set_status(rid, "queued" if user["is_admin"] or not config.REQUESTS_NEED_APPROVAL else "waiting")
+    return music_requests.get(rid)
+
+
+@app.delete("/api/requests/{rid}")
+def requests_remove(rid: int, user=Depends(current_user)):
+    """Takes the request off the list (downloaded songs stay in the library)."""
+    _own_request(rid, user)
+    music_requests.remove(rid)
+    return {"ok": True}
 
 
 class ListenIn(BaseModel):

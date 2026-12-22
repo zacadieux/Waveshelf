@@ -19,6 +19,14 @@ MUSIC_DIRS = _list(os.environ.get("MUSIC_DIRS", "./music"))
 DATA_DIR = os.path.abspath(os.environ.get("DATA_DIR", "./data"))
 PODCAST_DIR = os.path.abspath(os.environ.get("PODCAST_DIR", os.path.join(DATA_DIR, "podcasts")))
 COVER_DIR = os.path.join(DATA_DIR, "covers")
+# Requests: search YouTube Music for a song or album and download it into the library.
+REQUESTS = _bool(os.environ.get("REQUESTS"), True)
+# Where requested music is saved (your music folder can stay read-only). It's scanned like MUSIC_DIRS.
+REQUESTS_DIR = os.path.abspath(os.environ.get("REQUESTS_DIR", os.path.join(DATA_DIR, "requests")))
+# Requests from users who aren't admins wait for an admin to approve them.
+REQUESTS_NEED_APPROVAL = _bool(os.environ.get("REQUESTS_NEED_APPROVAL"), True)
+if REQUESTS and os.path.abspath(REQUESTS_DIR) not in [os.path.abspath(d) for d in MUSIC_DIRS]:
+    MUSIC_DIRS = MUSIC_DIRS + [REQUESTS_DIR]
 DB_PATH = os.path.join(DATA_DIR, "waveshelf.db")
 
 SCAN_ON_START = _bool(os.environ.get("SCAN_ON_START"), True)

@@ -1871,6 +1871,43 @@ function artistSongs(a, params) {
     ${trackList(tracks, { id: listId, showAlbum: true })}`;
 }
 
+// ------------------------------------------------------------------ requests
+// Search YouTube Music for an album or a song and have the server download it into the library.
+const REQ_STATUS = { waiting: 'Waiting for approval', queued: 'In line', downloading: 'Downloading', done: 'In your library', failed: 'Didn’t work', denied: 'Turned down' };
+let reqPoll = 0;
+function reqRow(r) {
+  const pct = r.total ? Math.round(100 * r.done / r.total) : 0;
+  const admin = S.me.is_admin;
+  return `<div class="req-item" data-rid="${r.id}">
+    <img src="${esc(r.cover_url || '/static/fallback.svg')}" alt="" loading="lazy" referrerpolicy="no-referrer">
+    <div class="req-main"><b class="ellipsis">${esc(r.title || '')}</b><span class="ellipsis muted">${esc(r.artist || '')}${r.kind === 'song' && r.album ? `, ${esc(r.album)}` : ''}${admin && r.username !== S.me.username ? ` · asked by ${esc(r.username)}` : ''}</span>
+      ${r.status === 'downloading' ? `<div class="req-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${Math.max(4, pct)}%"></i></div><small class="muted">${r.total > 1 ? `${r.done} of ${r.total} songs` : 'Downloading…'}</small>` : ''}
+      ${r.error ? `<small class="req-err">${esc(r.error)}</small>` : ''}</div>
+    <span class="req-status s-${r.status}">${REQ_STATUS[r.status] || r.status}</span>
+    <span class="req-acts">
+      ${admin && r.status === 'waiting' ? '<button class="btn small primary" data-req="approve">Approve</button><button class="btn small" data-req="deny">Turn down</button>' : ''}
+      ${r.status === 'failed' ? '<button class="btn small" data-req="retry">Try again</button>' : ''}
+      ${r.status === 'done' ? `<a class="btn small" href="#/search?q=${encodeURIComponent(r.title || '')}">Find it</a>` : ''}
+      ${r.status !== 'downloading' ? `<button class="icon-btn" data-req="remove" title="${r.status === 'done' ? 'Take off this list (the music stays)' : 'Cancel this request'}" aria-label="Remove">✕</button>` : ''}
+    </span></div>`;
+}
+async function drawRequests() {
+  const box = $('#req-list'); if (!box) return;
+  const d = await api('/requests');
+  if (!$('#req-list')) return;
+  box.innerHTML = d.items.length ? d.items.map(reqRow).join('') : '<p class="muted">Nothing requested yet.</p>';
+  clearTimeout(reqPoll);
+  if (d.items.some(r => ['queued', 'downloading'].includes(r.status))) reqPoll = setTimeout(drawRequests, 4000);
+}
+function reqResult(x) {
+  const sub = x.kind === 'album' ? [x.type, x.year].filter(Boolean).join(', ') : [x.album, x.duration ? fmt(x.duration) : ''].filter(Boolean).join(', ');
+  return `<div class="req-item result">
+    <img src="${esc(x.cover_url || '/static/fallback.svg')}" alt="" loading="lazy" referrerpolicy="no-referrer">
+    <div class="req-main"><b class="ellipsis">${esc(x.title || '')}</b><span class="ellipsis muted">${esc(x.artist || '')}${sub ? ` · ${esc(sub)}` : ''}</span></div>
+    ${x.in_library ? '<span class="req-status s-done">In your library</span>' : ''}
+    <span class="req-acts"><button class="btn small ${x.in_library ? '' : 'primary'}" data-request='${esc(JSON.stringify(x))}'>Request</button></span></div>`;
+}
+
 const views = {
   async mix(params, key) {
     const m = await api(`/mixes/${key}`);
@@ -1980,6 +2017,26 @@ const views = {
       <p class="shelf-count">${d.counts.tracks.toLocaleString()} songs, ${d.counts.albums.toLocaleString()} albums and ${d.counts.artists.toLocaleString()} artists on your shelf.</p>`;
   },
 
+  async requests(params) {
+    setGradient('#26201a');
+    if (!S.me.requests) return '<div class="empty"><h3>Requests are turned off</h3><p>An admin can turn them on with REQUESTS=true.</p></div>';
+    const q = params.get('q') || '', kind = params.get('kind') === 'song' ? 'song' : 'album';
+    let results = '';
+    if (q) {
+      try {
+        const r = await api(`/requests/search?kind=${kind}&q=${encodeURIComponent(q)}`);
+        results = r.results.length ? r.results.map(reqResult).join('') : `<p class="muted">YouTube Music found no ${kind === 'song' ? 'songs' : 'albums'} for “${esc(q)}”.</p>`;
+      } catch (err) { results = `<p class="req-err">${esc(err.message)}</p>`; }
+    }
+    return `<h1 class="page">Request music</h1>
+      <p class="muted req-intro">Type an artist and an album or song. Waveshelf finds it on YouTube Music, downloads it into your library with its cover and details, and it shows up like the rest of your music.${S.me.is_admin ? '' : ' An admin approves requests first.'} Only request music you have the right to download.</p>
+      <form id="req-form" class="req-form"><input class="field" name="q" value="${esc(q)}" placeholder="Artist and album or song, e.g. “Joyner Lucas ADHD”" autocomplete="off" required>
+        <select class="field" name="kind"><option value="album">Albums</option><option value="song" ${kind === 'song' ? 'selected' : ''}>Songs</option></select>
+        <button class="btn primary">Search</button></form>
+      ${q ? `<h2 class="sec">${kind === 'song' ? 'Songs' : 'Albums'} on YouTube Music</h2><div class="req-results">${results}</div>` : ''}
+      <h2 class="sec">${S.me.is_admin ? 'Requests' : 'Your requests'}</h2><div id="req-list"><p class="muted">Loading…</p></div>`;
+  },
+
   async search(params) {
     setGradient('#1b2430');
     const q = params.get('q') || '';
@@ -1988,12 +2045,15 @@ const views = {
     setTimeout(() => input.focus(), 0);
     if (!q) {
       return `<h1 class="page">Search</h1><p class="muted">Find songs, albums, artists, playlists and podcast episodes. Tip: press <b>/</b> anywhere to jump here.</p>
-        <div class="actions"><button class="btn primary" data-act="shuffle-all">${ICON.shuffle.replace('<svg', '<svg style="width:16px;height:16px;vertical-align:-3px"')} Shuffle my whole library</button></div>`;
+        <div class="actions"><button class="btn primary" data-act="shuffle-all">${ICON.shuffle.replace('<svg', '<svg style="width:16px;height:16px;vertical-align:-3px"')} Shuffle my whole library</button>
+        ${S.me.requests ? '<a class="btn" href="#/requests">Request music you don’t have</a>' : ''}</div>`;
     }
     const r = await api('/search?q=' + encodeURIComponent(q));
     const total = Object.values(r).reduce((n, a) => n + a.length, 0);
-    if (!total) return `<div class="empty"><h3>No results for “${esc(q)}”</h3><p>Check the spelling, or try fewer words. Looking for a new podcast? <a href="#/podcasts?q=${encodeURIComponent(q)}"><u>Search the podcast directory</u></a>.</p></div>`;
-    return `${r.tracks.length ? `<h2 class="sec">Songs</h2>${trackList(r.tracks.slice(0, 20))}` : ''}
+    if (!total) return `<div class="empty"><h3>No results for “${esc(q)}”</h3><p>Check the spelling, or try fewer words. Looking for a new podcast? <a href="#/podcasts?q=${encodeURIComponent(q)}"><u>Search the podcast directory</u></a>.</p>
+      ${S.me.requests ? `<p><a class="btn primary" href="#/requests?q=${encodeURIComponent(q)}">Request “${esc(q)}”</a></p>` : ''}</div>`;
+    return `${S.me.requests ? `<p class="req-hint muted">Not what you wanted? <a href="#/requests?q=${encodeURIComponent(q)}">Request it</a></p>` : ''}
+      ${r.tracks.length ? `<h2 class="sec">Songs</h2>${trackList(r.tracks.slice(0, 20))}` : ''}
       ${r.artists.length ? `<h2 class="sec">Artists</h2><div class="grid">${r.artists.map(artistCard).join('')}</div>` : ''}
       ${r.albums.length ? `<h2 class="sec">Albums</h2><div class="grid">${r.albums.map(a => albumCard(a)).join('')}</div>` : ''}
       ${r.playlists.length ? `<h2 class="sec">Playlists</h2><div class="grid">${r.playlists.map(playlistCard).join('')}</div>` : ''}
@@ -2465,6 +2525,34 @@ function afterRender(name) {
     };
   }
   if (name === 'settings') { wireSettings(); lbPanel(); }
+  if (name !== 'requests') clearTimeout(reqPoll);
+  if (name === 'requests' && $('#req-form')) {
+    drawRequests().catch(() => { });
+    const f = $('#req-form');
+    if (!f.q.value) f.q.focus();
+    f.onsubmit = e => { e.preventDefault(); location.hash = `#/requests?kind=${f.kind.value}&q=${encodeURIComponent(f.q.value.trim())}`; };
+    f.kind.onchange = () => { if (f.q.value.trim()) f.requestSubmit(); };
+    $('#view').onclick = async e => {
+      const add = e.target.closest('[data-request]');
+      if (add) {
+        add.disabled = true;
+        try {
+          const r = await api('/requests', { method: 'POST', body: JSON.parse(add.dataset.request) });
+          add.textContent = r.status === 'waiting' ? 'Asked' : 'Requested'; add.classList.remove('primary');
+          toast(r.status === 'waiting' ? 'Requested. An admin will approve it.' : 'Requested. It’s downloading.');
+          drawRequests();
+        } catch (err) { toast(err.message, true); add.disabled = false; }
+        return;
+      }
+      const act = e.target.closest('[data-req]'); if (!act) return;
+      const rid = act.closest('[data-rid]').dataset.rid, a = act.dataset.req;
+      try {
+        if (a === 'remove') await api(`/requests/${rid}`, { method: 'DELETE' });
+        else await api(`/requests/${rid}/${a}`, { method: 'POST' });
+        drawRequests();
+      } catch (err) { toast(err.message, true); }
+    };
+  }
   if (name === 'history' && $('#hist-more')) $('#hist-more').onclick = async e => {
     const btn = e.currentTarget; btn.disabled = true;
     try {
@@ -2815,6 +2903,7 @@ async function boot() {
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
   $('#user-chip').innerHTML = `<span class="avatar">${esc(S.me.username[0].toUpperCase())}</span>${esc(S.me.username)}`;
+  $$('.nav-requests').forEach(a => a.classList.toggle('hidden', !S.me.requests));
   await loadPlaylists();
   api('/flags/mine').then(f => { S.flags = f; syncFlagButtons(); }).catch(() => { });
   if (P.idx < 0) restoreQueue();

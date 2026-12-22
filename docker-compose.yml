@@ -34,6 +34,8 @@ services:
       - FETCH_COVERS=missing        # online album art: missing | always | never
       - ARTIST_INFO=true            # artist photos + bios
       - YOUTUBE_PODCASTS=true       # follow YouTube channels/playlists as podcasts
+      - REQUESTS=true               # Request page: download albums/songs from YouTube Music into /data/requests
+      - REQUESTS_NEED_APPROVAL=true # requests from non-admin users wait for an admin
       # If YouTube episodes say "prove it isn't a bot": put youtube-cookies.txt (from a signed-in browser) in the data folder
       # - PODCASTINDEX_KEY=xxxx     # optional: also search Podcast Index (free key: api.podcastindex.org)
       # - PODCASTINDEX_SECRET=xxxx
