@@ -819,3 +819,21 @@ body:not(.np-turntable):not(.playing) #sh-cover { transform: scale(.94); }
 }
 .req-where { font-size: 13.5px; margin: -6px 0 12px; max-width: 80ch; }
 .req-where code { font-size: 12.5px; color: var(--paper); }
+#req-suggest { margin-top: 12px; }
+.req-looking { color: var(--brass); }
+.sugg-group { margin: 18px 0 8px; }
+.sugg-group h3 { font-size: 17px; margin: 0 0 10px; }
+.sugg-group h3 a:hover { text-decoration: underline; text-decoration-color: var(--brass); }
+.sugg-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(140px, 160px); gap: 16px; overflow-x: auto; padding-bottom: 8px;
+  scroll-snap-type: x proximity; overscroll-behavior-x: contain; scrollbar-width: thin; }
+.sugg-card { display: flex; flex-direction: column; gap: 4px; min-width: 0; scroll-snap-align: start; }
+.sugg-card.requested { opacity: .55; }
+.sugg-art { position: relative; aspect-ratio: 1; margin-bottom: 6px; }
+.sugg-art img { width: 100%; height: 100%; object-fit: cover; border-radius: 8px; background: var(--raised); box-shadow: 0 8px 22px -12px rgba(0, 0, 0, .7); }
+.sugg-hide { position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; font-size: 12px; background: rgba(0, 0, 0, .55); color: var(--paper); opacity: 0; transition: opacity .15s; }
+.sugg-card:hover .sugg-hide, .sugg-hide:focus-visible { opacity: 1; }
+@media (hover: none) { .sugg-hide { opacity: .85; } }
+.sugg-card b { font-size: 14px; }
+.sugg-card .muted { font-size: 12.5px; min-height: 1.2em; }
+.sugg-card .btn { align-self: flex-start; margin-top: 4px; }
+.show-reason { font-size: 12.5px; color: var(--brass); margin: 2px 0 4px; }

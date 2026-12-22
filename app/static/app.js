@@ -1903,6 +1903,24 @@ async function drawRequests() {
   clearTimeout(reqPoll);
   if (d.items.some(r => ['queued', 'downloading'].includes(r.status))) reqPoll = setTimeout(drawRequests, 4000);
 }
+// Albums and singles by artists you already have, that you don't have yet.
+let suggestPoll = 0;
+async function drawSuggestions() {
+  const box = $('#req-suggest'); if (!box) return;
+  let d;
+  try { d = await api('/requests/suggestions'); } catch { box.remove(); return; }
+  if (!$('#req-suggest')) return;
+  const head = `<h2 class="sec">From artists you have</h2><p class="muted req-intro">Albums and singles by artists in your library that you don't have yet${d.looking ? '. <span class="req-looking">Looking up your artists' + (d.progress.total ? ` (${d.progress.done} of ${d.progress.total})` : '') + '…</span>' : '.'}</p>`;
+  box.innerHTML = head + (d.groups.length ? d.groups.map(g => `<div class="sugg-group"><h3><a href="#/artist/${g.artist_id}">${esc(g.artist)}</a></h3>
+      <div class="sugg-row">${g.items.map(x => `<div class="sugg-card"><div class="sugg-art"><img src="${esc(x.cover_url || '/static/fallback.svg')}" alt="" loading="lazy" referrerpolicy="no-referrer">
+        <button class="icon-btn sugg-hide" data-hide="${esc(x.source_id)}" title="Not interested" aria-label="Not interested in ${esc(x.title)}">✕</button></div>
+        <b class="ellipsis" title="${esc(x.title)}">${esc(x.title)}</b><span class="muted">${esc([x.type, x.year].filter(Boolean).join(', '))}</span>
+        <button class="btn small primary" data-request='${esc(JSON.stringify(x))}'>Request</button></div>`).join('')}</div></div>`).join('')
+    : d.looking ? '' : '<p class="muted">Nothing missing that we could find. Your library has everything these artists have put out on YouTube Music.</p>');
+  clearTimeout(suggestPoll);
+  if (d.looking) suggestPoll = setTimeout(drawSuggestions, 6000);
+}
+
 function reqResult(x) {
   const sub = x.kind === 'album' ? [x.type, x.year].filter(Boolean).join(', ') : [x.album, x.duration ? fmt(x.duration) : ''].filter(Boolean).join(', ');
   return `<div class="req-item result">
@@ -2038,7 +2056,8 @@ const views = {
         <select class="field" name="kind"><option value="album">Albums</option><option value="song" ${kind === 'song' ? 'selected' : ''}>Songs</option></select>
         <button class="btn primary">Search</button></form>
       ${q ? `<h2 class="sec">${kind === 'song' ? 'Songs' : 'Albums'} on YouTube Music</h2><div class="req-results">${results}</div>` : ''}
-      <h2 class="sec">${S.me.is_admin ? 'Requests' : 'Your requests'}</h2>${S.me.is_admin ? '<p class="muted req-where" id="req-where"></p>' : ''}<div id="req-list"><p class="muted">Loading…</p></div>`;
+      <h2 class="sec">${S.me.is_admin ? 'Requests' : 'Your requests'}</h2>${S.me.is_admin ? '<p class="muted req-where" id="req-where"></p>' : ''}<div id="req-list"><p class="muted">Loading…</p></div>
+      ${q ? '' : '<section id="req-suggest"></section>'}`;
   },
 
   async search(params) {
@@ -2209,6 +2228,7 @@ const views = {
       ${d.in_progress.length ? `<h2 class="sec">Continue listening</h2><div class="episodes">${d.in_progress.map(e => episodeRow(e, { showPodcast: true, compact: true })).join('')}</div>` : ''}
       ${d.podcasts.length ? `<h2 class="sec">Your shows</h2><div class="grid">${d.podcasts.map(podcastCard).join('')}</div>` : discover}
       ${d.latest.length ? `<h2 class="sec">Latest episodes</h2><div class="episodes">${d.latest.map(e => episodeRow(e, { showPodcast: true })).join('')}</div>` : ''}
+      ${d.podcasts.length ? '<section id="pod-recs"></section>' : ''}
       ${d.podcasts.length ? discover : ''}`;
   },
 
@@ -2529,9 +2549,10 @@ function afterRender(name) {
     };
   }
   if (name === 'settings') { wireSettings(); lbPanel(); }
-  if (name !== 'requests') clearTimeout(reqPoll);
+  if (name !== 'requests') { clearTimeout(reqPoll); clearTimeout(suggestPoll); }
   if (name === 'requests' && $('#req-form')) {
     drawRequests().catch(() => { });
+    drawSuggestions();
     const f = $('#req-form');
     if (!f.q.value) f.q.focus();
     f.onsubmit = e => { e.preventDefault(); location.hash = `#/requests?kind=${f.kind.value}&q=${encodeURIComponent(f.q.value.trim())}`; };
@@ -2543,9 +2564,16 @@ function afterRender(name) {
         try {
           const r = await api('/requests', { method: 'POST', body: JSON.parse(add.dataset.request) });
           add.textContent = r.status === 'waiting' ? 'Asked' : 'Requested'; add.classList.remove('primary');
+          add.closest('.sugg-card')?.classList.add('requested');
           toast(r.status === 'waiting' ? 'Requested. An admin will approve it.' : 'Requested. It’s downloading.');
           drawRequests();
         } catch (err) { toast(err.message, true); add.disabled = false; }
+        return;
+      }
+      const hide = e.target.closest('[data-hide]');
+      if (hide) {
+        const card = hide.closest('.sugg-card'); card.remove();
+        api('/requests/suggestions/hide', { method: 'POST', body: { source_id: hide.dataset.hide } }).catch(() => { });
         return;
       }
       const act = e.target.closest('[data-req]'); if (!act) return;
@@ -2672,7 +2700,23 @@ function showCard(p, { badge = false } = {}) {
   return `<div class="card show-card" title="${esc((p.description || '').slice(0, 300))}">
     <div class="art"><img src="${esc(p.image_url || '/static/fallback.svg')}" alt="" loading="lazy"></div>
     <div class="t ellipsis">${esc(p.title)}</div><div class="s"><span class="ellipsis">${esc(p.author || p.genre || '')}</span></div>
+    ${p.reason ? `<div class="show-reason ellipsis" title="${esc(p.reason)}">${esc(p.reason)}</div>` : ''}
     <div class="show-actions">${action}${badge ? `<span class="badge">${esc(p.source === 'Apple Podcasts' ? 'Apple' : p.source)}</span>` : ''}</div></div>`;
+}
+
+// Shows like the ones you follow (the server works them out in the background the first time).
+let recsPoll = 0;
+async function loadPodRecs() {
+  const box = $('#pod-recs'); if (!box) return;
+  let d;
+  try { d = await api('/podcasts/recommendations'); } catch { box.remove(); return; }
+  if (!$('#pod-recs')) return;
+  clearTimeout(recsPoll);
+  if (!d.items.length && !d.looking) { box.innerHTML = ''; return; }
+  box.innerHTML = `<h2 class="sec">Recommended for you</h2>
+    ${d.items.length ? `<div class="grid hrow">${d.items.map(p => showCard(p)).join('')}</div>`
+      : '<p class="muted"><span class="req-looking">Finding shows like the ones you follow…</span></p>'}`;
+  if (d.looking) recsPoll = setTimeout(loadPodRecs, 5000);
 }
 
 async function loadDiscover(genre = store.get('podGenre', '')) {
@@ -2715,6 +2759,7 @@ function wirePodcasts() {
     if (g) { $$('[data-genre]').forEach(x => x.classList.toggle('active', x === g)); loadDiscover(g.dataset.genre); }
   };
   if ($('#discover')) loadDiscover();
+  if ($('#pod-recs')) loadPodRecs(); else clearTimeout(recsPoll);
   const ra = $('#pod-refresh-all');
   if (ra) ra.onclick = async () => { await api('/podcasts/refresh-all', { method: 'POST' }); toast('Checking feeds. New episodes will show up shortly'); setTimeout(route, 6000); };
   const unsub = $('#pod-unsub');

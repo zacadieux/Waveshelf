@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import artists as artist_merge, auth, backup, config, db, dedupe, edits, flags, images, loudness, lyrics, mixes, releases, metadata, music_requests, playlist_files, podcast_sources, podcasts, scanner, scrobble, smart
+from . import artists as artist_merge, auth, backup, config, db, dedupe, edits, flags, images, loudness, lyrics, mixes, releases, metadata, music_requests, playlist_files, podcast_recs, podcast_sources, podcasts, scanner, scrobble, smart
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -635,6 +635,23 @@ def _own_request(rid: int, user) -> dict:
     return r
 
 
+@app.get("/api/requests/suggestions")
+def requests_suggestions(user=Depends(current_user)):
+    _requests_on()
+    return music_requests.suggestions(user)
+
+
+class HideIn(BaseModel):
+    source_id: str
+
+
+@app.post("/api/requests/suggestions/hide")
+def requests_suggestion_hide(body: HideIn, user=Depends(current_user)):
+    _requests_on()
+    music_requests.hide_suggestion(body.source_id[:80])
+    return {"ok": True}
+
+
 @app.post("/api/requests/{rid}/approve")
 def requests_approve(rid: int, user=Depends(admin_user)):
     r = _own_request(rid, user)
@@ -1108,6 +1125,12 @@ def podcast_search(q: str, user=Depends(current_user)):
         raise HTTPException(502, f"Podcast directory search failed: {exc}")
 
 
+@app.get("/api/podcasts/recommendations")
+def podcast_recommendations(user=Depends(current_user)):
+    """Shows like the ones you follow (worked out in the background the first time)."""
+    return podcast_recs.get(user["id"])
+
+
 @app.get("/api/podcasts/discover")
 def podcast_discover(genre: str = "", user=Depends(current_user)):
     try:
@@ -1125,6 +1148,7 @@ def subscribe(body: FeedIn, user=Depends(current_user)):
             pid, created = podcasts.add(conn, body.feed_url, body.directory_id)
             conn.execute("INSERT OR IGNORE INTO subscriptions(user_id,podcast_id,created) VALUES(?,?,?)",
                          (user["id"], pid, int(time.time())))
+        podcast_recs.forget(user["id"])
     except HTTPException:
         raise
     except Exception as exc:
@@ -1171,6 +1195,7 @@ def podcast_auto(pid: int, body: AutoIn, user=Depends(current_user)):
 def unsubscribe(pid: int, user=Depends(current_user)):
     with db.session() as conn:
         conn.execute("DELETE FROM subscriptions WHERE user_id=? AND podcast_id=?", (user["id"], pid))
+    podcast_recs.forget(user["id"])
     return {"ok": True}
 
 

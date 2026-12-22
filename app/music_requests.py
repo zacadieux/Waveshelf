@@ -34,6 +34,15 @@ CREATE TABLE IF NOT EXISTS music_requests (
     error TEXT, created INTEGER NOT NULL, finished INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_requests_status ON music_requests(status, created);
+-- Suggestions: albums and singles by artists in the library that the library doesn't have.
+CREATE TABLE IF NOT EXISTS request_artists (
+    artist_id INTEGER PRIMARY KEY, yt_id TEXT, checked INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS request_suggestions (
+    browse_id TEXT PRIMARY KEY, artist_id INTEGER NOT NULL, title TEXT, artist TEXT, year TEXT,
+    type TEXT, cover_url TEXT, found INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS request_hidden (browse_id TEXT PRIMARY KEY);
 """
 ACTIVE = ("waiting", "queued", "downloading")
 MAX_ACTIVE_PER_USER = 25
@@ -93,6 +102,121 @@ def search(q: str, kind: str = "album") -> list[dict]:
                             "cover_url": _thumb(r.get("thumbnails")),
                             "in_library": _in_library(conn, "album", r.get("title"), artists)})
     return out
+
+
+# ------------------------------------------------------------------ suggestions from artists you have
+SUGGEST_ARTISTS = 30          # the most-listened (then biggest) artists in the library
+SUGGEST_REFRESH = 7 * 86400   # look each artist up again after a week
+_suggest_lock = threading.Lock()
+_suggesting = {"running": False, "done": 0, "total": 0}
+
+
+def _strip_edition(title: str) -> str:
+    """'Album (Deluxe Edition)' and 'Album [2011 Remaster]' are the same album as 'Album'."""
+    return db.fold(re.sub(r"\s*[\(\[][^\)\]]*(deluxe|edition|remaster|expanded|anniversary|bonus|version)[^\)\]]*[\)\]]", "", title or "", flags=re.I))
+
+
+def _top_artists(conn) -> list:
+    return conn.execute(
+        "SELECT a.id, a.name FROM artists a JOIN albums al ON al.artist_id=a.id "
+        "LEFT JOIN tracks t ON t.album_id=al.id LEFT JOIN plays p ON p.track_id=t.id AND p.played_at > ? "
+        "WHERE LOWER(a.name) NOT IN ('various artists', 'unknown artist', 'soundtrack') "
+        "GROUP BY a.id ORDER BY COUNT(p.id) DESC, COUNT(DISTINCT t.id) DESC LIMIT ?",
+        (int(time.time()) - 90 * 86400, SUGGEST_ARTISTS)).fetchall()
+
+
+def _find_yt_artist(name: str, owned: list[str]) -> tuple[str | None, dict]:
+    from .metadata import sim
+    from .sources import _yt, _yt_call
+    for r in _yt_call(_yt().search, name, filter="artists", limit=5) or []:
+        if not r.get("browseId") or sim(r.get("artist") or r.get("title"), name) < 0.9:
+            continue
+        info = _yt_call(_yt().get_artist, r["browseId"]) or {}
+        releases = ((info.get("albums") or {}).get("results") or []) + ((info.get("singles") or {}).get("results") or [])
+        # Same name, different artist? Trust it when it has one of the albums we own (or we can't tell).
+        if owned and releases and not any(sim(x.get("title"), t) > 0.85 for x in releases for t in owned):
+            continue
+        return r["browseId"], info
+    return None, {}
+
+
+def refresh_suggestions(force: bool = False) -> None:
+    """Look up the library's main artists on YouTube Music (paced, at most weekly per artist)."""
+    if not _suggest_lock.acquire(blocking=False):
+        return
+    try:
+        with db.session() as conn:
+            artists = _top_artists(conn)
+            seen = {r["artist_id"]: r for r in conn.execute("SELECT * FROM request_artists")}
+        due = [a for a in artists if force or a["id"] not in seen or seen[a["id"]]["checked"] < time.time() - SUGGEST_REFRESH]
+        _suggesting.update(running=True, done=0, total=len(due))
+        from .sources import _yt, _yt_call
+        for a in due:
+            with db.session() as conn:
+                owned = [r[0] for r in conn.execute("SELECT title FROM albums WHERE artist_id=?", (a["id"],))]
+            known = seen.get(a["id"])
+            from .metadata import Offline, SourceBusy
+            try:
+                if known and known["yt_id"]:
+                    yt_id, info = known["yt_id"], _yt_call(_yt().get_artist, known["yt_id"]) or {}
+                else:
+                    yt_id, info = _find_yt_artist(a["name"], owned)
+            except (ratelimit.Busy, SourceBusy, Offline):
+                break  # resting or offline: carry on another time, without marking anyone as looked up
+            except Exception as exc:
+                log.info("Suggestions for %s skipped: %s", a["name"], exc)
+                yt_id, info = None, {}
+            mine = {_strip_edition(t) for t in owned}
+            found = []
+            for kind, key in (("Album", "albums"), ("Single", "singles")):
+                for x in ((info.get(key) or {}).get("results") or [])[:12]:
+                    if x.get("browseId") and _strip_edition(x.get("title")) not in mine:
+                        kind_here = "EP" if "ep" in str(x.get("type") or "").lower() else kind
+                        found.append((x["browseId"], a["id"], x.get("title"), a["name"], str(x.get("year") or "") or None,
+                                      kind_here, _thumb(x.get("thumbnails")), int(time.time())))
+            with db.session() as conn:
+                conn.execute("INSERT OR REPLACE INTO request_artists(artist_id, yt_id, checked) VALUES(?,?,?)",
+                             (a["id"], yt_id, int(time.time())))
+                conn.execute("DELETE FROM request_suggestions WHERE artist_id=?", (a["id"],))
+                conn.executemany("INSERT OR REPLACE INTO request_suggestions VALUES(?,?,?,?,?,?,?,?)", found)
+            _suggesting["done"] += 1
+    finally:
+        _suggesting["running"] = False
+        _suggest_lock.release()
+
+
+def suggestions(user: dict) -> dict:
+    """Suggestions grouped by artist, most-listened artists first. Starts a refresh in the background
+    when artists are due for a look (the page shows what's known meanwhile)."""
+    with db.session() as conn:
+        order = {r["id"]: i for i, r in enumerate(_top_artists(conn))}
+        checked = {r["artist_id"]: r["checked"] for r in conn.execute("SELECT artist_id, checked FROM request_artists")}
+        rows = conn.execute(
+            "SELECT s.* FROM request_suggestions s WHERE s.browse_id NOT IN (SELECT browse_id FROM request_hidden) "
+            "AND s.browse_id NOT IN (SELECT source_id FROM music_requests WHERE status<>'denied' AND status<>'failed') "
+            "ORDER BY CASE type WHEN 'Album' THEN 0 WHEN 'EP' THEN 1 ELSE 2 END, year DESC").fetchall()
+        # Albums that arrived in the library since the last look (another request, a copy) drop out.
+        owned = {}
+        for r in conn.execute("SELECT artist_id, title FROM albums"):
+            owned.setdefault(r[0], set()).add(_strip_edition(r[1]))
+    groups: dict[int, dict] = {}
+    for r in rows:
+        if r["artist_id"] not in order or _strip_edition(r["title"]) in owned.get(r["artist_id"], set()):
+            continue
+        g = groups.setdefault(r["artist_id"], {"artist_id": r["artist_id"], "artist": r["artist"], "items": []})
+        if len(g["items"]) < 10:
+            g["items"].append({"kind": "album", "source_id": r["browse_id"], "title": r["title"], "artist": r["artist"],
+                               "year": r["year"], "type": r["type"], "cover_url": r["cover_url"], "in_library": False})
+    stale = any(a not in checked or checked[a] < time.time() - SUGGEST_REFRESH for a in order)
+    if stale and config.REQUESTS and not _suggesting["running"]:
+        threading.Thread(target=refresh_suggestions, daemon=True, name="request-suggestions").start()
+    return {"groups": sorted(groups.values(), key=lambda g: order.get(g["artist_id"], 999)),
+            "looking": _suggesting["running"] or stale, "progress": dict(_suggesting)}
+
+
+def hide_suggestion(browse_id: str) -> None:
+    with db.session() as conn:
+        conn.execute("INSERT OR IGNORE INTO request_hidden(browse_id) VALUES(?)", (browse_id,))
 
 
 # ------------------------------------------------------------------ the queue
