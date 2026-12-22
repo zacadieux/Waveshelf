@@ -6,7 +6,7 @@ name: Docker image
 on:
   push:
     branches: [main]
-    paths: ["app/**", "Dockerfile", "requirements.txt", "docker-compose.yml", ".github/workflows/docker.yml"]
+    paths: ["app/**", "tests/**", "Dockerfile", "requirements.txt", "docker-compose.yml", ".github/workflows/docker.yml"]
     tags: ["v*"]
   schedule:
     - cron: "17 6 * * 1"   # weekly rebuild: picks up yt-dlp fixes so YouTube podcasts keep working
@@ -17,7 +17,24 @@ permissions:
   packages: write
 
 jobs:
+  # The test suite (tests/) runs first; the image is only built and published when it passes.
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install ffmpeg
+        run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Install
+        run: pip install -r requirements.txt pytest
+      - name: Test
+        run: python -m pytest -q tests
+
   image:
+    needs: tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

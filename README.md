@@ -81,6 +81,8 @@ A self-hosted music and podcast streaming server with a Spotify-style web player
 - **Select several songs at once:** Ctrl/⌘-click to pick songs and Shift-click to pick a run of them (on phones, choose **Select songs** in a song's menu, then tap more). A bar appears to play them, play them next, queue them, add them to a playlist, like them, or remove them from the playlist you're in. Right-click the selection for the same actions; Esc clears it
 - **A–Z bar** on Albums (sorted by name or artist) and Artists to jump straight to a letter
 - **Find in list:** playlists, Liked Songs, albums and mixes with a dozen or more songs get a box that narrows the list as you type
+- **Equalizer** (Settings → Playback → Equalizer): presets (Bass boost, Less bass, Treble boost, Vocals, Loudness, Rock, Acoustic, Spoken word) or your own 5-band setting (60 Hz to 14 kHz, ±12 dB). Kept per device; in the Android app it uses the phone's equalizer, so it works with the screen off
+- **Long tracks pick up where you left off:** songs of 15 minutes or more (mixes, live sets, audiobooks) resume from where you stopped on that device
 - **Reorder the queue** by dragging the ⠿ handle (mouse or finger), and **save the queue as a playlist**
 - **Up next** in the full-screen player shows the next song; tap it to open the queue
 - **Song info** (in a song's ⋯ menu): format and quality (bitrate, sample rate, bit depth), file size, when it was added, how often you've played it and when last, when you liked it and which of your playlists it's in. Admins also see the file's path
@@ -284,3 +286,7 @@ Every push that changes `android/` also builds a test APK, which you can downloa
 ## Credits
 
 Typefaces: [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) and [Instrument Sans](https://github.com/Instrument/instrument-sans), both under the SIL Open Font License. They are bundled in `app/static/fonts`, so the app works without internet access.
+
+## Tests
+
+`pip install -r requirements.txt pytest && python -m pytest tests` (needs ffmpeg) builds a small library and checks scanning, duplicates, search, playlists (including import/export and smart rules), history, likes, song info and the security and caching headers. GitHub runs them on every push and only publishes the image when they pass.

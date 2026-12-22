@@ -1,5 +1,8 @@
 # Waveshelf for Android — changes
 
+## 1.3.0
+- Equalizer (Settings → Playback → Equalizer): presets or your own five-band setting, using the phone's equalizer so it keeps working with the screen off.
+
 ## 1.2.1
 - App updates are published again: this version and later ones are offered by the built-in updater (Settings → Check for updates).
 - "Check for updates" says so when nothing has been published yet, instead of "up to date".

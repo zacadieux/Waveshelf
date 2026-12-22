@@ -24,6 +24,9 @@ import androidx.media3.session.MediaSessionService
 class PlaybackService : MediaSessionService() {
 
     companion object {
+        /** The running service, so the page's equalizer changes can reach it. */
+        @Volatile var current: PlaybackService? = null
+
         /** Set by MainActivity while the Waveshelf page is loaded. Returns true if the page handled it. */
         var onRemoteCommand: ((String) -> Boolean)? = null
 
@@ -92,6 +95,12 @@ class PlaybackService : MediaSessionService() {
             .build()
         exoRef = exo
         exo.addListener(interruptionListener)
+        current = this
+        // Equalizer: follows the player's audio session (it changes when playback restarts).
+        exo.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) = Eq.attach(this@PlaybackService, audioSessionId)
+        })
+        Eq.attach(this, exo.audioSessionId)
 
         val extraCommands = setOf(
             Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
@@ -143,7 +152,11 @@ class PlaybackService : MediaSessionService() {
         if (p == null || !p.playWhenReady || p.mediaItemCount == 0) stopSelf()
     }
 
+    fun refreshEq() = main.post { exoRef?.let { Eq.attach(this, it.audioSessionId) } }
+
     override fun onDestroy() {
+        if (current === this) current = null
+        Eq.release()
         main.removeCallbacks(resumeWatch)
         exoRef?.removeListener(interruptionListener)
         exoRef = null

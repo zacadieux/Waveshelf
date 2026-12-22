@@ -237,6 +237,89 @@ function sourceFor(it, start = 0) {
   return urlFor(it, start);
 }
 
+// Songs of 15 minutes or more (mixes, live sets, audiobooks) remember where you stopped, per device.
+const LONG_TRACK = 15 * 60;
+const isLong = it => (it?.duration || 0) >= LONG_TRACK;
+const longPos = () => { try { return JSON.parse(localStorage.getItem('ws-longpos') || '{}'); } catch { return {}; } };
+function saveLongPos(it, t, done = false) {
+  const all = longPos();
+  if (done || t < 30) delete all[it.id]; else all[it.id] = Math.floor(t);
+  const keys = Object.keys(all);
+  if (keys.length > 200) delete all[keys[0]];
+  try { localStorage.setItem('ws-longpos', JSON.stringify(all)); } catch { }
+}
+
+// ------------------------------------------------------------------ equalizer
+// Five bands (60 Hz, 230 Hz, 910 Hz, 3.6 kHz, 14 kHz). In a browser it's built with Web Audio, but only
+// once someone turns it on (until then nothing changes in how sound is played). The Android app uses
+// the phone's own equalizer, which keeps working in the background.
+const EQ_FREQS = [60, 230, 910, 3600, 14000];
+const EQ_LABELS = ['60', '230', '910', '3.6k', '14k'];
+const EQ_PRESETS = {
+  flat: ['Flat', [0, 0, 0, 0, 0]], bass: ['Bass boost', [6, 3, 0, 0, 0]], lessbass: ['Less bass', [-6, -3, 0, 0, 0]],
+  treble: ['Treble boost', [0, 0, 0, 3, 6]], vocal: ['Vocals', [-2, -1, 3, 3, 1]], loud: ['Loudness', [5, 2, -1, 2, 5]],
+  rock: ['Rock', [4, 2, -2, 2, 4]], acoustic: ['Acoustic', [3, 1, 1, 2, 2]], spoken: ['Spoken word', [-4, -1, 3, 3, 0]],
+};
+let eqCtx = null, eqNodes = null, eqPre = null;
+const eqConf = () => S.settings.eq || { on: false, preset: 'flat', gains: [0, 0, 0, 0, 0] };
+const eqActive = () => { const e = eqConf(); return e.on && e.gains.some(g => Math.abs(g) > 0.01); };
+function applyEq() {
+  const e = eqConf();
+  if (NATIVE) {
+    if (typeof NATIVE.setEq === 'function') NATIVE.setEq(JSON.stringify({ on: eqActive(), gains: e.gains }));
+    return;
+  }
+  if (!eqCtx) {
+    if (!eqActive() || !window.AudioContext) return;
+    try {
+      eqCtx = new AudioContext();
+      const src = eqCtx.createMediaElementSource(audio);
+      eqPre = eqCtx.createGain();
+      eqNodes = EQ_FREQS.map((f, i) => {
+        const b = eqCtx.createBiquadFilter();
+        b.type = i === 0 ? 'lowshelf' : i === EQ_FREQS.length - 1 ? 'highshelf' : 'peaking';
+        b.frequency.value = f; b.Q.value = 1.1;
+        return b;
+      });
+      src.connect(eqPre);
+      [eqPre, ...eqNodes].reduce((a, b) => { a.connect(b); return b; }).connect(eqCtx.destination);
+      audio.addEventListener('play', () => eqCtx.resume().catch(() => { }));
+    } catch (err) { eqCtx = null; toast('This browser can’t use the equalizer.', true); return; }
+  }
+  if (eqCtx.state === 'suspended' && !audio.paused) eqCtx.resume().catch(() => { });
+  const on = eqActive(), t = eqCtx.currentTime;
+  eqNodes.forEach((n, i) => n.gain.setTargetAtTime(on ? e.gains[i] : 0, t, 0.04));
+  // Turn everything down a little when boosting, so loud songs don't distort.
+  const boost = on ? Math.max(0, ...e.gains) : 0;
+  eqPre.gain.setTargetAtTime(Math.pow(10, -boost * 0.7 / 20), t, 0.04);
+}
+function eqModal() {
+  const e = { ...eqConf(), gains: [...eqConf().gains] };
+  const draw = () => `<h3>Equalizer</h3>
+    <label class="auto-dl level-row"><input type="checkbox" id="eq-on" ${e.on ? 'checked' : ''}><span class="switch" aria-hidden="true"></span><span><b>Equalizer on</b></span></label>
+    <div class="eq-presets">${Object.entries(EQ_PRESETS).map(([k, [n]]) => `<button type="button" class="chip small ${e.preset === k ? 'active' : ''}" data-eqp="${k}">${n}</button>`).join('')}
+      <span class="chip small ${e.preset === 'custom' ? 'active' : ''}" aria-hidden="${e.preset !== 'custom'}">Custom</span></div>
+    <div class="eq-bands ${e.on ? '' : 'off'}">${EQ_FREQS.map((_, i) => `<label class="eq-band"><output>${e.gains[i] > 0 ? '+' : ''}${e.gains[i]}</output>
+      <span class="eq-slot"><input type="range" min="-12" max="12" step="1" value="${e.gains[i]}" data-band="${i}" aria-label="${EQ_LABELS[i]} Hz"></span><span>${EQ_LABELS[i]}</span></label>`).join('')}</div>
+    <p class="muted eq-note">${NATIVE ? 'Uses your phone’s equalizer, so it also works with the screen off.' : 'Applies on this device only.'}</p>
+    <div class="modal-actions"><button class="btn primary" data-close>Done</button></div>`;
+  openModal(draw());
+  const save = () => { S.settings.eq = e; store.set('settings', S.settings); applyEq(); };
+  const m = $('#modal');
+  m.oninput = ev => {
+    const r = ev.target.closest('[data-band]');
+    if (r) { e.gains[+r.dataset.band] = +r.value; e.preset = 'custom'; e.on = true; r.closest('.eq-band').querySelector('output').textContent = (r.value > 0 ? '+' : '') + r.value; save();
+      m.querySelector('#eq-on').checked = true; m.querySelector('.eq-bands').classList.remove('off');
+      m.querySelectorAll('[data-eqp]').forEach(b => b.classList.remove('active')); m.querySelector('.eq-presets span').classList.add('active'); }
+  };
+  m.onchange = ev => { if (ev.target.id === 'eq-on') { e.on = ev.target.checked; save(); m.querySelector('.eq-bands').classList.toggle('off', !e.on); } };
+  m.onclick = ev => {
+    if (ev.target.closest('[data-close]')) { closeModal(); route(); return; }
+    const b = ev.target.closest('[data-eqp]');
+    if (b) { e.preset = b.dataset.eqp; e.gains = [...EQ_PRESETS[e.preset][1]]; e.on = e.preset !== 'flat' || e.on; save(); openModal(draw()); }
+  };
+}
+
 function loadAt(i, { autoplay = true, startAt = null } = {}) {
   if (i < 0 || i >= P.queue.length) return;
   saveEpisodeProgress(true);
@@ -244,6 +327,10 @@ function loadAt(i, { autoplay = true, startAt = null } = {}) {
   const it = cur();
   let start = startAt ?? 0;
   if (startAt == null && it.type === 'episode' && !it.completed && it.position > 5 && (!it.duration || it.position < it.duration - 20)) start = it.position;
+  if (startAt == null && it.type === 'track' && isLong(it)) {  // a long mix, live set or audiobook: carry on
+    const pos = longPos()[it.id];
+    if (pos > 30 && pos < it.duration - 30) { start = pos; toast(`Picking up where you left off (${fmt(pos)})`); }
+  }
   audio.src = sourceFor(it, start);
   applyVolume();
   audio.playbackRate = rateFor(it);
@@ -420,10 +507,12 @@ audio.addEventListener('timeupdate', () => {
     api(`/tracks/${it.id}/listen`, { method: 'POST', body: { started_at: P.scrobble.started } }).catch(() => { P.scrobble.sent = false; });
   }
   if (it.type === 'episode') saveEpisodeProgress();
+  else if (isLong(it) && Math.abs(curTime() - (P.longSaved || 0)) >= 10) { P.longSaved = curTime(); saveLongPos(it, curTime()); }
 });
 audio.addEventListener('ended', () => {
   P.logged = false; P.scrobble = null;  // a song on repeat counts again
   const it = cur();
+  if (isLong(it)) saveLongPos(it, 0, true);  // finished: next time it starts from the beginning
   if (it?.type === 'episode') saveEpisodeProgress(true, true);
   if (S.sleep?.mode === 'end') { sleepDone(); return; }
   next(true);
@@ -1647,6 +1736,7 @@ document.addEventListener('click', async e => {
       if (a === 'new-playlist') { const p = await createPlaylist(); if (p) location.hash = `#/playlist/${p.id}`; return; }
       if (a === 'new-smart') { return smartEditor(); }
       if (a === 'shortcuts') { return shortcutsModal(); }
+      if (a === 'eq') { return eqModal(); }
       if (a === 'import-playlist') { return importPlaylistFile(); }
       if (a === 'release') { return openRelease(act.dataset.id); }
       if (a === 'play-mix') { return playMix(act.dataset.key); }
@@ -2095,6 +2185,8 @@ const views = {
         .map(([v, l]) => `<option value="${v}" ${v === q ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
         <label class="auto-dl level-row"><input type="checkbox" id="level" ${S.settings.level === false ? '' : 'checked'}><span class="switch" aria-hidden="true"></span>
           <span><b>Volume leveling</b><br><small class="muted">Turns down songs that are much louder than the rest, so you don't have to reach for the volume between tracks.</small></span></label>
+        <div class="form-row"><label style="flex:1">Equalizer<br><small class="muted">${eqActive() ? `On: ${esc(EQ_PRESETS[eqConf().preset]?.[0] || 'Custom')}` : 'Off'}</small></label>
+          <button class="btn small" data-act="eq">Adjust</button></div>
         <div class="form-row"><label style="flex:1">Full-screen player<br><small class="muted">Show the album cover large, or on a spinning record.</small></label>
           <select id="np-style"><option value="art">Album cover</option><option value="turntable" ${S.settings.npStyle === 'turntable' ? 'selected' : ''}>Turntable</option></select></div>
         ${NATIVE ? '' : '<p class="hint" style="margin:10px 0 0">Waveshelf for Android plays in the background with lock-screen controls: <a href="https://github.com/zacadieux/Waveshelf/releases" target="_blank" rel="noopener"><u>download it from GitHub</u></a>.</p>'}
@@ -2604,6 +2696,8 @@ let routeSeq = 0;
 // The full-screen player shows the album cover by default; the turntable is a choice in Settings.
 function applyLook() { document.body.classList.toggle('np-turntable', S.settings.npStyle === 'turntable'); }
 applyLook();
+if (NATIVE) applyEq();
+audio.addEventListener('play', () => { if (!NATIVE && !eqCtx && eqActive()) applyEq(); });
 
 // ------------------------------------------------------------------ scroll memory
 // Going back (or forward) returns a page to where it was left. Each history entry gets a key; a page

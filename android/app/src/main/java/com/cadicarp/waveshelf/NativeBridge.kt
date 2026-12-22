@@ -98,6 +98,13 @@ class NativeBridge(private val activity: MainActivity) {
     @JavascriptInterface
     fun isAndroidApp(): Boolean = true
 
+    /** Equalizer settings from the page: {"on": true, "gains": [dB x5]}. Kept for the next start too. */
+    @JavascriptInterface
+    fun setEq(json: String) {
+        Eq.save(activity, json)
+        PlaybackService.current?.refreshEq()
+    }
+
     @JavascriptInterface
     fun appVersion(): String = BuildConfig.VERSION_NAME
 
