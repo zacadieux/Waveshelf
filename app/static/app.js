@@ -39,12 +39,18 @@ async function api(path, opts = {}) {
   return r.status === 204 ? null : r.json();
 }
 
-function toast(msg, err = false) {
+function toast(msg, err = false, action = null) {
   const el = document.createElement('div');
-  el.className = 'toast' + (err ? ' err' : '');
+  el.className = 'toast' + (err ? ' err' : '') + (action ? ' has-action' : '');
   el.textContent = msg;
+  if (action) {
+    const b = document.createElement('button');
+    b.className = 'toast-act'; b.textContent = action.label;
+    b.onclick = () => { el.remove(); action.run(); };
+    el.append(b);
+  }
   $('#toasts').append(el);
-  setTimeout(() => el.remove(), 3200);
+  setTimeout(() => el.remove(), action ? 9000 : 3200);
 }
 
 // ------------------------------------------------------------------ state
@@ -2297,8 +2303,12 @@ const views = {
           <button class="btn" id="refresh-pods">Refresh all podcasts</button></div>
         ${await duplicatesBlock()}</div>
         <div class="panel"><h3>Users</h3>
-        ${users.map(u => `<div class="user-row"><span>${esc(u.username)} ${u.is_admin ? '<span class="badge green">admin</span>' : ''}</span>
-          ${u.id !== S.me.id ? `<button class="btn small danger" data-deluser="${u.id}" data-name="${esc(u.username)}">Remove</button>` : '<span class="muted">you</span>'}</div>`).join('')}
+        <p class="muted">People can ask for an account from the sign-in page; they can't sign in until an admin approves them.
+          ${!NATIVE && 'Notification' in window && Notification.permission !== 'granted' ? '<button class="btn small" id="notify-accounts">Notify me in this browser</button>' : ''}</p>
+        ${users.map(u => `<div class="user-row${u.approved ? '' : ' pending'}"><span>${esc(u.username)} ${u.is_admin ? '<span class="badge green">admin</span>' : ''}${u.approved ? '' : ' <span class="badge">waiting for approval</span>'}</span>
+          ${u.id === S.me.id ? '<span class="muted">you</span>' : u.approved
+            ? `<button class="btn small danger" data-deluser="${u.id}" data-name="${esc(u.username)}">Remove</button>`
+            : `<span class="user-acts"><button class="btn small primary" data-approve="${u.id}" data-name="${esc(u.username)}">Approve</button><button class="btn small" data-deny="${u.id}" data-name="${esc(u.username)}">Decline</button></span>`}</div>`).join('')}
         <form id="user-form" class="form-row" style="margin-top:14px"><input class="field" name="username" placeholder="Username" required>
           <input class="field" name="password" type="password" placeholder="Password (6+ chars)" required minlength="6">
           <label><input type="checkbox" name="is_admin"> Admin</label><button class="btn">Add user</button></form></div>`;
@@ -2792,7 +2802,7 @@ function wireSettings() {
       if (await confirmModal('Change server?', 'You’ll go back to the connect screen. Playback stops.', 'Change server')) NATIVE.changeServer();
     };
   }
-  $('#logout').onclick = async () => { await api('/logout', { method: 'POST' }); audio.pause(); localStorage.removeItem('ws.queue'); location.reload(); };
+  $('#logout').onclick = async () => { await api('/logout', { method: 'POST' }).catch(() => { }); forgetAccount(); location.reload(); };
   $('#np-style').onchange = e => { S.settings.npStyle = e.target.value; store.set('settings', S.settings); applyLook(); };
   $('#level').onchange = e => { S.settings.level = e.target.checked; store.set('settings', S.settings); applyVolume(); persistQueue(); toast(e.target.checked ? 'Volume leveling on' : 'Volume leveling off'); };
   $('#quality').onchange = e => { S.settings.quality = e.target.value; store.set('settings', S.settings); toast('Applies from the next song'); };
@@ -2814,6 +2824,19 @@ function wireSettings() {
     try { await api('/admin/users', { method: 'POST', body: { username: f.username.value, password: f.password.value, is_admin: f.is_admin.checked } }); toast('User added'); route(); }
     catch (err) { toast(err.message, true); }
   };
+  const na = $('#notify-accounts');
+  if (na) na.onclick = async () => {
+    const r = await Notification.requestPermission().catch(() => 'denied');
+    toast(r === 'granted' ? 'You\'ll get a notification for new account requests while Waveshelf is open' : 'Notifications are blocked for this site in your browser', r !== 'granted');
+    if (r === 'granted') na.remove();
+  };
+  $$('[data-approve]').forEach(b => b.onclick = async () => {
+    await api(`/admin/users/${b.dataset.approve}/approve`, { method: 'POST' }); toast(`${b.dataset.name} can sign in now`); S.me.pending_users = Math.max(0, (S.me.pending_users || 1) - 1); syncPendingDot(); route();
+  });
+  $$('[data-deny]').forEach(b => b.onclick = async () => {
+    if (!await confirmModal('Decline this account?', `${b.dataset.name} won't be able to sign in. They can ask again later.`, 'Decline')) return;
+    await api('/admin/users/' + b.dataset.deny, { method: 'DELETE' }); S.me.pending_users = Math.max(0, (S.me.pending_users || 1) - 1); syncPendingDot(); route();
+  });
   $$('[data-deluser]').forEach(b => b.onclick = async () => {
     if (!await confirmModal('Remove user?', `${b.dataset.name}'s playlists, likes and history will be deleted.`, 'Remove')) return;
     await api('/admin/users/' + b.dataset.deluser, { method: 'DELETE' }); route();
@@ -2925,7 +2948,7 @@ function showLogin(status) {
   $('#app').classList.add('hidden');
   $('#login').classList.remove('hidden');
   if (status?.needs_setup) loginMode = 'setup';
-  const titles = { login: ['Sign in', 'Welcome back.', 'Sign in'], setup: ['Welcome to Waveshelf', 'Create the admin account to get started.', 'Create account'], signup: ['Create an account', 'Pick a username and password.', 'Sign up'] };
+  const titles = { login: ['Sign in', 'Welcome back.', 'Sign in'], setup: ['Welcome to Waveshelf', 'Create the admin account to get started.', 'Create account'], signup: ['Ask for an account', 'Pick a username and password. An admin approves new accounts before they can sign in.', 'Ask for account'] };
   const [t, s, b] = titles[loginMode];
   $('#login-title').textContent = t; $('#login-sub').textContent = s; $('#login-btn').textContent = b;
   $('#login-form').password.autocomplete = loginMode === 'login' ? 'current-password' : 'new-password';
@@ -2938,21 +2961,64 @@ $('#login-form').onsubmit = async e => {
   const f = e.target;
   $('#login-error').textContent = '';
   try {
-    await api('/' + loginMode, { method: 'POST', body: { username: f.username.value, password: f.password.value }, quiet: true });
+    const r = await api('/' + loginMode, { method: 'POST', body: { username: f.username.value, password: f.password.value }, quiet: true });
     f.reset();
-    boot();
+    if (r?.pending) { loginMode = 'login'; showLogin(); $('#login-error').textContent = r.message; return; }
+    // Start clean so nothing from whoever was signed in before (their queue, likes on screen) carries over.
+    location.reload();
   } catch (err) { $('#login-error').textContent = err.message; }
 };
 
+// Admins hear about new account requests while the app is open (the Android app also checks in the background).
+let accountTimer = null;
+async function checkAccountRequests() {
+  if (!S.me?.is_admin || document.hidden) return;
+  let waiting;
+  try { waiting = await api('/admin/pending', { quiet: true }); } catch { return; }
+  S.me.pending_users = waiting.length; syncPendingDot();
+  const told = new Set(store.get('accountsTold', []));
+  const fresh = waiting.filter(u => !told.has(u.id));
+  store.set('accountsTold', waiting.map(u => u.id));
+  if (NATIVE?.accountsTold) try { NATIVE.accountsTold(JSON.stringify(waiting.map(u => u.id))); } catch { }
+  if (!fresh.length) return;
+  const who = fresh.length === 1 ? `${fresh[0].username} is asking for an account` : `${fresh.length} people are asking for accounts`;
+  toast(who, false, { label: 'Review', run: () => { location.hash = '#/settings'; setTimeout(() => $('#user-form')?.closest('.panel')?.scrollIntoView({ block: 'start' }), 600); } });
+  if (!NATIVE && 'Notification' in window && Notification.permission === 'granted') {
+    try { new Notification('Waveshelf', { body: who + '. Open Settings to approve.', tag: 'ws-accounts' }); } catch { }
+  }
+}
+function watchAccountRequests() {
+  clearInterval(accountTimer);
+  checkAccountRequests();
+  accountTimer = setInterval(checkAccountRequests, 60_000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkAccountRequests(); });
+}
+function syncPendingDot() { $('#user-chip')?.classList.toggle('has-pending', !!S.me?.pending_users); }
+// What this device remembers for the signed-in person (not settings like theme or volume, which belong to the device).
+const ACCOUNT_KEYS = ['ws.queue', 'ws.stateSaved', 'ws.resumeDismissed', 'ws.releasesSeen', 'ws-longpos'];
+function forgetAccount() {
+  try { audio.src = ''; } catch { }
+  if (NATIVE) try { NATIVE.stop(); } catch { }
+  P.queue = []; P.idx = -1;
+  for (const k of ACCOUNT_KEYS) try { localStorage.removeItem(k); } catch { }
+  try { sessionStorage.removeItem('ws-scroll'); } catch { }
+}
 async function boot() {
   const status = await api('/status', { quiet: true });
   S.allowSignup = status.allow_signup;
   try { S.me = await api('/me', { quiet: true }); }
   catch { return showLogin(status); }
+  if (store.get('account', null) !== S.me.id) {  // someone else signed in on this device
+    if (store.get('account', null) !== null) forgetAccount();
+    store.set('account', S.me.id);
+  }
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
   $('#user-chip').innerHTML = `<span class="avatar">${esc(S.me.username[0].toUpperCase())}</span>${esc(S.me.username)}`;
   $$('.nav-requests').forEach(a => a.classList.toggle('hidden', !S.me.requests));
+  syncPendingDot();
+  if (S.me.is_admin) { watchAccountRequests(); if (NATIVE?.setAdminAlerts) try { NATIVE.setAdminAlerts(true); } catch { } }
+  else if (NATIVE?.setAdminAlerts) try { NATIVE.setAdminAlerts(false); } catch { }
   await loadPlaylists();
   api('/flags/mine').then(f => { S.flags = f; syncFlagButtons(); }).catch(() => { });
   if (P.idx < 0) restoreQueue();

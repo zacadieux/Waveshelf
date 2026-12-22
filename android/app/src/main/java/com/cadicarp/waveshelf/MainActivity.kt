@@ -63,6 +63,10 @@ class MainActivity : ComponentActivity() {
         const val BRASS_INK = 0xFF2A1F0E.toInt()
         const val RUST = 0xFFE58A73.toInt()
         private const val TAG = "Waveshelf"
+
+        /** Whether the app is on screen (the background account check stays quiet then). */
+        @Volatile
+        var visibleNow = false
     }
 
     private lateinit var root: FrameLayout
@@ -102,17 +106,48 @@ class MainActivity : ComponentActivity() {
 
         connectPlayer()
         val server = Prefs.server(this)
+        if (savedInstanceState == null && intent?.getBooleanExtra(AccountAlerts.OPEN_SETTINGS, false) == true) {
+            intent.removeExtra(AccountAlerts.OPEN_SETTINGS)
+            pendingHash = "#/settings"
+        }
         if (server == null) showSetup(null) else showWeb(server)
         if (savedInstanceState == null) Updater.checkInBackground(this)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openFromNotification(intent)
+    }
+
+    private fun openFromNotification(intent: Intent?) {
+        if (intent?.getBooleanExtra(AccountAlerts.OPEN_SETTINGS, false) != true) return
+        intent.removeExtra(AccountAlerts.OPEN_SETTINGS)
+        webView?.evaluateJavascript("location.hash = '#/settings'", null)
+            ?: run { pendingHash = "#/settings" }
+    }
+
+    private var pendingHash: String? = null
+
+    /** Called by the page when an admin signs in (true) or someone else does (false). */
+    fun setAdminAlerts(on: Boolean) {
+        AccountAlerts.enable(this, on)
+        if (on && android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !Prefs.of(this).getBoolean("asked_notify", false)) {
+            Prefs.of(this).edit().putBoolean("asked_notify", true).apply()
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 42)
+        }
     }
 
     override fun onStart() {
         super.onStart()
         isVisible = true
+        visibleNow = true
     }
 
     override fun onStop() {
         isVisible = false
+        visibleNow = false
         super.onStop()
     }
 
@@ -247,7 +282,9 @@ class MainActivity : ComponentActivity() {
         }
         root.addView(w, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         webView = w
-        w.loadUrl(url)
+        val hash = pendingHash
+        pendingHash = null
+        w.loadUrl(if (hash != null && !url.contains('#')) url.trimEnd('/') + "/" + hash else url)
     }
 
     private fun clearScreen() {

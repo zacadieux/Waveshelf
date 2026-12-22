@@ -42,7 +42,10 @@ CREATE TABLE IF NOT EXISTS request_suggestions (
     browse_id TEXT PRIMARY KEY, artist_id INTEGER NOT NULL, title TEXT, artist TEXT, year TEXT,
     type TEXT, cover_url TEXT, found INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS request_hidden (browse_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS request_hidden (browse_id TEXT PRIMARY KEY);  -- old, shared by everyone
+CREATE TABLE IF NOT EXISTS request_hides (
+    user_id INTEGER NOT NULL, browse_id TEXT NOT NULL, PRIMARY KEY (user_id, browse_id)
+);
 """
 ACTIVE = ("waiting", "queued", "downloading")
 MAX_ACTIVE_PER_USER = 25
@@ -53,6 +56,11 @@ _lock = threading.Lock()
 
 def init(conn) -> None:
     conn.executescript(SCHEMA)
+    # Hidden suggestions used to be shared; give the old ones to the admins (who were the only ones using them).
+    if conn.execute("SELECT 1 FROM request_hidden LIMIT 1").fetchone():
+        conn.execute("INSERT OR IGNORE INTO request_hides(user_id, browse_id) "
+                     "SELECT u.id, h.browse_id FROM users u, request_hidden h WHERE u.is_admin=1")
+        conn.execute("DELETE FROM request_hidden")
     # A restart in the middle of a download: try it again.
     conn.execute("UPDATE music_requests SET status='queued' WHERE status='downloading'")
 
@@ -116,13 +124,28 @@ def _strip_edition(title: str) -> str:
     return db.fold(re.sub(r"\s*[\(\[][^\)\]]*(deluxe|edition|remaster|expanded|anniversary|bonus|version)[^\)\]]*[\)\]]", "", title or "", flags=re.I))
 
 
-def _top_artists(conn) -> list:
+def _top_artists(conn, uid: int) -> list:
+    """One person's main artists: what they played lately and liked, then the ones they have the most of."""
     return conn.execute(
         "SELECT a.id, a.name FROM artists a JOIN albums al ON al.artist_id=a.id "
-        "LEFT JOIN tracks t ON t.album_id=al.id LEFT JOIN plays p ON p.track_id=t.id AND p.played_at > ? "
+        "LEFT JOIN tracks t ON t.album_id=al.id "
+        "LEFT JOIN plays p ON p.track_id=t.id AND p.user_id=? AND p.played_at > ? "
+        "LEFT JOIN likes l ON l.track_id=t.id AND l.user_id=? "
         "WHERE LOWER(a.name) NOT IN ('various artists', 'unknown artist', 'soundtrack') "
-        "GROUP BY a.id ORDER BY COUNT(p.id) DESC, COUNT(DISTINCT t.id) DESC LIMIT ?",
-        (int(time.time()) - 90 * 86400, SUGGEST_ARTISTS)).fetchall()
+        "GROUP BY a.id ORDER BY COUNT(p.id) + 3 * COUNT(DISTINCT l.track_id) DESC, COUNT(DISTINCT t.id) DESC LIMIT ?",
+        (uid, int(time.time()) - 90 * 86400, uid, SUGGEST_ARTISTS)).fetchall()
+
+
+def _everyones_artists(conn) -> list:
+    """Every account's main artists (looked up once, shared): each person's favourites take turns."""
+    lists = [_top_artists(conn, r[0]) for r in conn.execute("SELECT id FROM users ORDER BY id")]
+    out, seen = [], set()
+    for i in range(SUGGEST_ARTISTS):
+        for lst in lists:
+            if i < len(lst) and lst[i]["id"] not in seen:
+                seen.add(lst[i]["id"])
+                out.append(lst[i])
+    return out
 
 
 def _find_yt_artist(name: str, owned: list[str]) -> tuple[str | None, dict]:
@@ -146,7 +169,7 @@ def refresh_suggestions(force: bool = False) -> None:
         return
     try:
         with db.session() as conn:
-            artists = _top_artists(conn)
+            artists = _everyones_artists(conn)
             seen = {r["artist_id"]: r for r in conn.execute("SELECT * FROM request_artists")}
         due = [a for a in artists if force or a["id"] not in seen or seen[a["id"]]["checked"] < time.time() - SUGGEST_REFRESH]
         _suggesting.update(running=True, done=0, total=len(due))
@@ -189,12 +212,12 @@ def suggestions(user: dict) -> dict:
     """Suggestions grouped by artist, most-listened artists first. Starts a refresh in the background
     when artists are due for a look (the page shows what's known meanwhile)."""
     with db.session() as conn:
-        order = {r["id"]: i for i, r in enumerate(_top_artists(conn))}
+        order = {r["id"]: i for i, r in enumerate(_top_artists(conn, user["id"]))}
         checked = {r["artist_id"]: r["checked"] for r in conn.execute("SELECT artist_id, checked FROM request_artists")}
         rows = conn.execute(
-            "SELECT s.* FROM request_suggestions s WHERE s.browse_id NOT IN (SELECT browse_id FROM request_hidden) "
+            "SELECT s.* FROM request_suggestions s WHERE s.browse_id NOT IN (SELECT browse_id FROM request_hides WHERE user_id=?) "
             "AND s.browse_id NOT IN (SELECT source_id FROM music_requests WHERE status<>'denied' AND status<>'failed') "
-            "ORDER BY CASE type WHEN 'Album' THEN 0 WHEN 'EP' THEN 1 ELSE 2 END, year DESC").fetchall()
+            "ORDER BY CASE type WHEN 'Album' THEN 0 WHEN 'EP' THEN 1 ELSE 2 END, year DESC", (user["id"],)).fetchall()
         # Albums that arrived in the library since the last look (another request, a copy) drop out.
         owned = {}
         for r in conn.execute("SELECT artist_id, title FROM albums"):
@@ -214,9 +237,9 @@ def suggestions(user: dict) -> dict:
             "looking": _suggesting["running"] or stale, "progress": dict(_suggesting)}
 
 
-def hide_suggestion(browse_id: str) -> None:
+def hide_suggestion(user: dict, browse_id: str) -> None:
     with db.session() as conn:
-        conn.execute("INSERT OR IGNORE INTO request_hidden(browse_id) VALUES(?)", (browse_id,))
+        conn.execute("INSERT OR IGNORE INTO request_hides(user_id, browse_id) VALUES(?,?)", (user["id"], browse_id))
 
 
 # ------------------------------------------------------------------ the queue

@@ -56,7 +56,8 @@ CREATE TABLE IF NOT EXISTS users (
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
     pw_hash TEXT NOT NULL,
     is_admin INTEGER NOT NULL DEFAULT 0,
-    created INTEGER NOT NULL
+    created INTEGER NOT NULL,
+    approved INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
@@ -394,7 +395,7 @@ def init() -> None:
         conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
         _migrate_v1(conn)
     conn.executescript(SCHEMA)
-    for table, cols in (("artists", ARTIST_COLUMNS), ("tracks", TRACK_COLUMNS), ("albums", ALBUM_COLUMNS), ("podcasts", PODCAST_COLUMNS),
+    for table, cols in (("users", [("approved", "INTEGER NOT NULL DEFAULT 1")]), ("artists", ARTIST_COLUMNS), ("tracks", TRACK_COLUMNS), ("albums", ALBUM_COLUMNS), ("podcasts", PODCAST_COLUMNS),
                         ("subscriptions", SUBSCRIPTION_COLUMNS), ("episodes", EPISODE_COLUMNS)):  # columns added in later versions
         have = _columns(conn, table)
         for col, typ in cols:

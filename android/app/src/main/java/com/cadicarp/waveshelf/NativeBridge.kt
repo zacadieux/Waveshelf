@@ -171,6 +171,18 @@ class NativeBridge(private val activity: MainActivity) {
     }
 
     @JavascriptInterface
+    fun setAdminAlerts(on: Boolean) {
+        main.post { activity.setAdminAlerts(on) }
+    }
+
+    /** The page told the admin about these accounts already. */
+    @JavascriptInterface
+    fun accountsTold(json: String) {
+        val arr = org.json.JSONArray(json)
+        AccountAlerts.markTold(activity, (0 until arr.length()).map { arr.getInt(it) })
+    }
+
+    @JavascriptInterface
     fun changeServer() {
         main.post { activity.changeServer() }
     }

@@ -69,7 +69,7 @@ def user_from_request(request: Request):
     with db.session() as conn:
         row = conn.execute(
             "SELECT u.id, u.username, u.is_admin FROM sessions s JOIN users u ON u.id=s.user_id "
-            "WHERE s.token=? AND s.created>?", (token, min_created)).fetchone()
+            "WHERE s.token=? AND s.created>? AND u.approved=1", (token, min_created)).fetchone()
     user = dict(row) if row else None
     if len(_cache) > 5000:
         _cache.clear()

@@ -29,7 +29,7 @@ services:
       - LOOKUP_PACE=normal          # gentle | normal | fast: how quickly online music sources are queried
       - NEW_RELEASES=true           # look for new albums/singles from your artists once a day
       - BACKUP_DAYS=1               # back up the database daily into <data>/backups (0 = off)
-      - ALLOW_SIGNUP=false          # true = anyone can create an account from the login page
+      - ALLOW_SIGNUP=true           # people can ask for an account from the login page; an admin approves it (Settings → Users)
       - COOKIE_SECURE=false         # set true once you serve it over HTTPS
       - METADATA_LOOKUP=true        # look up proper album/artist info online
       - METADATA_SOURCES=musicbrainz,deezer,itunes,youtube   # tried in this order; remove any you don't want

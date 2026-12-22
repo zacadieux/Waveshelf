@@ -837,3 +837,13 @@ body:not(.np-turntable):not(.playing) #sh-cover { transform: scale(.94); }
 .sugg-card .muted { font-size: 12.5px; min-height: 1.2em; }
 .sugg-card .btn { align-self: flex-start; margin-top: 4px; }
 .show-reason { font-size: 12.5px; color: var(--brass); margin: 2px 0 4px; }
+
+/* accounts waiting for approval */
+.user-row.pending { background: color-mix(in srgb, var(--brass) 8%, transparent); border-radius: 10px; padding-inline: 10px; }
+.user-acts { display: flex; gap: 8px; }
+#user-chip { position: relative; }
+#user-chip.has-pending::after { content: ""; position: absolute; top: 2px; left: 26px; width: 9px; height: 9px; border-radius: 50%;
+  background: var(--brass); box-shadow: 0 0 0 2px var(--bg, #1a1410); }
+
+.toast.has-action { display: flex; align-items: center; gap: 14px; pointer-events: auto; }
+.toast-act { background: none; border: 0; color: inherit; text-decoration: underline; text-underline-offset: 3px; font: inherit; font-weight: 700; cursor: pointer; padding: 2px 4px; }

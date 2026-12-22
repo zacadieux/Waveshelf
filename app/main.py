@@ -236,15 +236,16 @@ def setup(c: Credentials):
 
 @app.post("/api/signup")
 def signup(c: Credentials):
+    """New accounts wait until an admin approves them (Settings → Users)."""
     if not config.ALLOW_SIGNUP:
         raise HTTPException(403, "Sign-up is turned off; ask an admin for an account")
     _validate(c)
     with db.session() as conn:
         if conn.execute("SELECT 1 FROM users WHERE username=?", (c.username.strip(),)).fetchone():
             raise HTTPException(400, "That username is taken")
-        uid = conn.execute("INSERT INTO users(username,pw_hash,is_admin,created) VALUES(?,?,0,?)",
-                           (c.username.strip(), auth.hash_password(c.password), int(time.time()))).lastrowid
-        return _login_response(conn, uid)
+        conn.execute("INSERT INTO users(username,pw_hash,is_admin,created,approved) VALUES(?,?,0,?,0)",
+                     (c.username.strip(), auth.hash_password(c.password), int(time.time())))
+    return {"pending": True, "message": "Account created. An admin needs to approve it before you can sign in."}
 
 
 @app.post("/api/login")
@@ -257,11 +258,13 @@ def login(c: Credentials, request: Request):
         raise HTTPException(429, f"Too many wrong passwords. Try again in {minutes} minute{'s' if minutes != 1 else ''}.",
                             headers={"Retry-After": str(wait)})
     with db.session() as conn:
-        row = conn.execute("SELECT id, pw_hash FROM users WHERE username=? COLLATE NOCASE", (name,)).fetchone()
+        row = conn.execute("SELECT id, pw_hash, approved FROM users WHERE username=? COLLATE NOCASE", (name,)).fetchone()
         if not row or not auth.verify_password(c.password, row["pw_hash"]):
             auth.login_failed(ip, name)
             time.sleep(0.5)
             raise HTTPException(401, "Wrong username or password")
+        if not row["approved"]:
+            raise HTTPException(403, "Your account is waiting for an admin to approve it.")
         auth.login_succeeded(ip)
         return _login_response(conn, row["id"])
 
@@ -282,8 +285,9 @@ def logout(request: Request):
 def me(user=Depends(current_user)):
     with db.session() as conn:
         lb = conn.execute("SELECT lb_token IS NOT NULL FROM users WHERE id=?", (user["id"],)).fetchone()
+        pending = conn.execute("SELECT COUNT(*) FROM users WHERE approved=0").fetchone()[0] if user["is_admin"] else 0
     return {**user, "is_admin": bool(user["is_admin"]), "transcoding": bool(FFMPEG), "listenbrainz": bool(lb and lb[0]),
-            "requests": config.REQUESTS}
+            "requests": config.REQUESTS, "pending_users": pending}
 
 
 class PasswordChange(BaseModel):
@@ -648,7 +652,7 @@ class HideIn(BaseModel):
 @app.post("/api/requests/suggestions/hide")
 def requests_suggestion_hide(body: HideIn, user=Depends(current_user)):
     _requests_on()
-    music_requests.hide_suggestion(body.source_id[:80])
+    music_requests.hide_suggestion(user, body.source_id[:80])
     return {"ok": True}
 
 
@@ -1435,7 +1439,7 @@ def download_backup(name: str, user=Depends(admin_user)):
 @app.get("/api/admin/users")
 def admin_users(user=Depends(admin_user)):
     with db.session() as conn:
-        return rows(conn.execute("SELECT id, username, is_admin, created FROM users ORDER BY id"))
+        return rows(conn.execute("SELECT id, username, is_admin, created, approved FROM users ORDER BY approved, id"))
 
 
 @app.post("/api/admin/users")
@@ -1448,6 +1452,21 @@ def admin_create_user(body: NewUser, user=Depends(admin_user)):
                            (body.username.strip(), auth.hash_password(body.password), int(body.is_admin),
                             int(time.time()))).lastrowid
     return {"id": uid}
+
+
+@app.get("/api/admin/pending")
+def admin_pending(user=Depends(admin_user)):
+    """Accounts waiting for approval (the app checks this to tell admins about new requests)."""
+    with db.session() as conn:
+        return rows(conn.execute("SELECT id, username, created FROM users WHERE approved=0 ORDER BY created"))
+
+
+@app.post("/api/admin/users/{uid}/approve")
+def admin_approve_user(uid: int, user=Depends(admin_user)):
+    with db.session() as conn:
+        if not conn.execute("UPDATE users SET approved=1 WHERE id=?", (uid,)).rowcount:
+            raise HTTPException(404, "No such user")
+    return {"ok": True}
 
 
 @app.delete("/api/admin/users/{uid}")

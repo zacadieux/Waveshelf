@@ -39,7 +39,7 @@ SCAN_INTERVAL_MIN = int(os.environ.get("SCAN_INTERVAL_MIN", "60") or 0)
 # Check podcast feeds for new episodes every N hours (0 = manual only).
 PODCAST_REFRESH_HOURS = float(os.environ.get("PODCAST_REFRESH_HOURS", "2") or 0)
 # Let anyone create an account from the login page (otherwise admins add users).
-ALLOW_SIGNUP = _bool(os.environ.get("ALLOW_SIGNUP"), False)
+ALLOW_SIGNUP = _bool(os.environ.get("ALLOW_SIGNUP"), True)  # new accounts still wait for an admin
 # Mark the session cookie Secure (set to true when served over HTTPS).
 COOKIE_SECURE = _bool(os.environ.get("COOKIE_SECURE"), False)
 SESSION_DAYS = int(os.environ.get("SESSION_DAYS", "90"))
