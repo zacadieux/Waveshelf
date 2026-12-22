@@ -613,7 +613,10 @@ def requests_search(q: str, kind: str = "album", user=Depends(current_user)):
 @app.get("/api/requests")
 def requests_list(user=Depends(current_user)):
     _requests_on()
-    return {"items": music_requests.listing(user), "need_approval": config.REQUESTS_NEED_APPROVAL and not user["is_admin"]}
+    out = {"items": music_requests.listing(user), "need_approval": config.REQUESTS_NEED_APPROVAL and not user["is_admin"]}
+    if user["is_admin"]:
+        out["saving_to"] = music_requests.where()
+    return out
 
 
 @app.post("/api/requests")

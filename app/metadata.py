@@ -1126,7 +1126,8 @@ def reset_album(album_id: int):
         album_artist = _most_common(t["tag_albumartist"] or t["tag_artist"] for t in tracks) or al["artist_name"]
         artist_id = scanner._artist_id(conn, album_artist, {})
         if al["cover_source"] == "online" and al["cover_path"] and os.path.exists(al["cover_path"]):
-            os.remove(al["cover_path"])
+            if al["cover_path"].startswith(config.COVER_DIR + os.sep):  # never a file in the music folder
+                os.remove(al["cover_path"])
             conn.execute("UPDATE albums SET cover_path=NULL, cover_source=NULL WHERE id=?", (album_id,))
         conn.execute("UPDATE albums SET title=?, sort_title=?, artist_id=?, release_date=NULL, release_type=NULL,"
                      " secondary_types=NULL, label=NULL, mb_release_id=NULL, mb_release_group_id=NULL, mb_status='ignored',"

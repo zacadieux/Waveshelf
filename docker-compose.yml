@@ -17,7 +17,9 @@ services:
     ports:
       - "${WAVESHELF_PORT:-8080}:8080"
     volumes:
-      - ${MUSIC_PATH:-/srv/media/music}:/music:ro
+      # Writable so requested music can be filed here (Artist/Album). Waveshelf only adds new files:
+      # it never changes or deletes the music you have. Add :ro to keep it read-only (requests then go to /data/requests).
+      - ${MUSIC_PATH:-/srv/media/music}:/music
       - ${WAVESHELF_DATA:-/opt/waveshelf/data}:/data
     environment:
       - MUSIC_DIRS=/music

@@ -38,7 +38,7 @@ def test_request_downloads_tags_and_adds_to_library(client, monkeypatch):
             break
         time.sleep(0.1)
     assert item["status"] == "done", item.get("error")
-    folder = os.path.join(config.REQUESTS_DIR, "Rust Valley", "Midnight Engines")
+    folder = os.path.join(config.MUSIC_DIRS[0], "Rust Valley", "Midnight Engines")  # filed in the music folder
     assert sorted(os.listdir(folder)) == ["01 Ignition.m4a", "02 Last Gear.m4a"]
     import mutagen
     tags = mutagen.File(os.path.join(folder, "02 Last Gear.m4a"), easy=True)
@@ -57,3 +57,43 @@ def test_safe_file_names():
     from app.music_requests import safe_name
     assert safe_name('AC/DC: "Live"?', "x") == "AC DC Live"
     assert safe_name("...", "fallback") == "fallback"
+
+
+def _fake(monkeypatch):
+    from app import podcast_sources, ratelimit, sources
+
+    def fake_download(video_id, base, kbps=0):
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=f=600:d=2", "-c:a", "aac", base + ".m4a"], check=True)
+        return base + ".m4a"
+    monkeypatch.setattr(sources, "_yt", lambda: FakeYT())
+    monkeypatch.setattr(podcast_sources, "youtube_download", fake_download)
+    monkeypatch.setattr(ratelimit, "acquire", lambda host, max_wait=None: None)
+
+
+def test_joins_existing_folders_and_skips_songs_already_there(client, monkeypatch):
+    from app import config, music_requests
+    _fake(monkeypatch)
+    music = config.MUSIC_DIRS[0]
+    # "AMBER HOLLOW" / "pine smoke (1998)" must land in the existing "Amber Hollow/Pine Smoke" folder.
+    folder = music_requests.album_folder("AMBER HOLLOW", "pine smoke (1998)")
+    assert folder == os.path.join(music, "Amber Hollow", "Pine Smoke")
+    before = sorted(os.listdir(folder))
+    path = music_requests._download_track("vidX0000001", folder, "Cedar Line", "Amber Hollow", "Pine Smoke", "Amber Hollow", 1, "1998")
+    assert os.path.basename(path) == "01 Cedar Line.mp3"  # already had it: nothing downloaded
+    path = music_requests._download_track("vidX0000002", folder, "New Song", "Amber Hollow", "Pine Smoke", "Amber Hollow", 3, "1998")
+    assert sorted(os.listdir(folder)) == sorted(before + ["03 New Song.m4a"])
+    assert music_requests._library_artist("AMBER HOLLOW") == "Amber Hollow"
+
+
+def test_read_only_music_folder_falls_back_then_moves_in(client, monkeypatch):
+    from app import config, music_requests
+    _fake(monkeypatch)
+    monkeypatch.setattr(music_requests, "_writable", lambda folder: False)
+    assert music_requests.where() == {"folder": config.REQUESTS_FALLBACK_DIR, "in_library": False}
+    folder = music_requests.album_folder("Gale Harbor", "Lighthouse")
+    assert folder.startswith(config.REQUESTS_FALLBACK_DIR)
+    music_requests._download_track("vidX0000003", folder, "Beacon", "Gale Harbor", "Lighthouse", "Gale Harbor", 1, "1989")
+    monkeypatch.setattr(music_requests, "_writable", lambda folder: True)  # the volume made writable
+    assert music_requests.move_earlier_downloads() == 1
+    assert os.path.exists(os.path.join(config.MUSIC_DIRS[0], "Gale Harbor", "Lighthouse", "01 Beacon.m4a"))
+    assert not os.path.exists(folder)

@@ -384,7 +384,8 @@ def scan(full: bool = False) -> None:
             conn.commit()
             for row in conn.execute("SELECT id, cover_path FROM albums WHERE id NOT IN "
                                     "(SELECT DISTINCT album_id FROM tracks)").fetchall():
-                if row["cover_path"] and os.path.exists(row["cover_path"]):
+                # Only Waveshelf's own copies: a cover.jpg in a music folder is the user's file.
+                if row["cover_path"] and row["cover_path"].startswith(config.COVER_DIR + os.sep) and os.path.exists(row["cover_path"]):
                     try:
                         os.remove(row["cover_path"])
                     except OSError:

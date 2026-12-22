@@ -4,7 +4,9 @@ Anyone can search and request. An admin's request starts at once; other users' r
 admin to approve them (unless REQUESTS_NEED_APPROVAL is off). One request downloads at a time, each
 song paced like podcast downloads, so YouTube isn't hammered. Files are tagged (title, artist,
 album, track number, year) with the album cover saved next to them, under
-REQUESTS_DIR/<Artist>/<Album>/, and a library scan picks them up when the request is done.
+the music folder as <Artist>/<Album>/NN Title (joining folders that are already there), and a library
+scan picks them up when the request is done. If the music folder is read-only, they go to the data
+folder instead and are moved into the library once it becomes writable.
 """
 import logging
 import os
@@ -147,6 +149,106 @@ def remove(rid: int) -> None:
         conn.execute("DELETE FROM music_requests WHERE id=? AND status<>'downloading'", (rid,))
 
 
+# ------------------------------------------------------------------ where files go
+def _writable(folder: str) -> bool:
+    """True if new files can be made here (a :ro mount or a read-only drive says no)."""
+    try:
+        if not os.path.isdir(folder) or not os.access(folder, os.W_OK):
+            return False
+        probe = os.path.join(folder, f".waveshelf-write-test-{os.getpid()}")
+        with open(probe, "w") as f:
+            f.write("ok")
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+def target_dir() -> str:
+    """Where requested music goes: REQUESTS_DIR if set, else the main music folder if Waveshelf may
+    write to it, else the data folder (scanned too)."""
+    if config.REQUESTS_DIR:
+        return config.REQUESTS_DIR
+    main = next((os.path.abspath(d) for d in config.MUSIC_DIRS if os.path.abspath(d) != os.path.abspath(config.REQUESTS_FALLBACK_DIR)), None)
+    if main and _writable(main):
+        return main
+    return config.REQUESTS_FALLBACK_DIR
+
+
+def where() -> dict:
+    t = target_dir()
+    return {"folder": t, "in_library": t != config.REQUESTS_FALLBACK_DIR}
+
+
+def _folder_key(name: str) -> str:
+    """'Night Shift (2005)', 'night shift' and 'Night Shift [Deluxe]' look for the same folder only when
+    the brackets hold a year; anything else in brackets is part of the name."""
+    return db.fold(re.sub(r"\s*[\(\[]\s*(19|20)\d\d\s*[\)\]]\s*$", "", name or ""))
+
+
+def _child(parent: str, name: str, fallback: str) -> str:
+    """The existing sub-folder that's the same name (any capitals, accents or a year in brackets), or a new one."""
+    want = _folder_key(name)
+    try:
+        for entry in os.scandir(parent):
+            if entry.is_dir() and want and _folder_key(entry.name) == want:
+                return entry.path
+    except OSError:
+        pass
+    return os.path.join(parent, safe_name(name, fallback))
+
+
+def _library_artist(name: str) -> str:
+    """The artist's name as the library already spells it ("Joyner Lucas", not "JOYNER LUCAS")."""
+    with db.session() as conn:
+        r = conn.execute("SELECT name FROM artists WHERE ws_fold(name)=? ORDER BY (mbid IS NULL), id LIMIT 1", (db.fold(name),)).fetchone()
+    return r["name"] if r else name
+
+
+def album_folder(artist: str, album: str) -> str:
+    root = target_dir()
+    artist_dir = _child(root, artist, "Unknown Artist")
+    folder = _child(artist_dir, album, "Singles")
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def move_earlier_downloads() -> int:
+    """Requests saved in the data folder before the music folder was writable: file them in the
+    library (same Artist/Album matching; nothing in the library is replaced). Returns files moved."""
+    src_root, dest_root = config.REQUESTS_FALLBACK_DIR, target_dir()
+    if dest_root == src_root or not os.path.isdir(src_root):
+        return 0
+    moved = 0
+    for artist in sorted(os.listdir(src_root)):
+        a_path = os.path.join(src_root, artist)
+        if not os.path.isdir(a_path):
+            continue
+        for album in sorted(os.listdir(a_path)):
+            al_path = os.path.join(a_path, album)
+            if not os.path.isdir(al_path):
+                continue
+            dest = album_folder(_library_artist(artist), album)
+            for f in sorted(os.listdir(al_path)):
+                target = os.path.join(dest, f)
+                if os.path.exists(target):
+                    continue
+                try:
+                    shutil.move(os.path.join(al_path, f), target)
+                    moved += 1
+                except OSError as exc:
+                    log.warning("Couldn't move %s into the library: %s", f, exc)
+    for dirpath, _dirs, _files in sorted(os.walk(src_root), key=lambda x: -len(x[0])):  # tidy empty folders
+        if dirpath != src_root:
+            try:
+                os.rmdir(dirpath)
+            except OSError:
+                pass
+    if moved:
+        log.info("Moved %s requested file(s) from the data folder into the music library", moved)
+    return moved
+
+
 # ------------------------------------------------------------------ downloading
 _BAD = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 
@@ -203,12 +305,27 @@ def _tag(path: str, title, artist, album, album_artist, track_no, year) -> str:
 def _download_track(video_id, folder, title, artist, album, album_artist, track_no, year) -> str:
     from .podcast_sources import youtube_download
     base = os.path.join(folder, safe_name(f"{track_no:02d} {title}" if track_no else title, video_id))
-    for ext in (".m4a", ".opus", ".webm", ".mp3"):
-        if os.path.exists(base + ext):
-            return base + ext  # already there (a retried request)
+    have = _existing_song(folder, title)
+    if have:
+        return have  # the album folder already has this song (any format, any numbering): keep it
     ratelimit.acquire("download:www.youtube.com", max_wait=600)
     path = youtube_download(video_id, base, config.PODCAST_DOWNLOAD_KBPS)
     return _tag(path, title, artist, album, album_artist, track_no, year)
+
+
+_AUDIO = (".mp3", ".m4a", ".flac", ".opus", ".ogg", ".oga", ".wav", ".aac", ".wma", ".alac", ".aiff", ".webm")
+
+
+def _existing_song(folder: str, title: str) -> str | None:
+    want = db.fold(title)
+    try:
+        for f in os.listdir(folder):
+            stem, ext = os.path.splitext(f)
+            if ext.lower() in _AUDIO and db.fold(re.sub(r"^\s*\d{1,3}[\s.\-_]+", "", stem)) == want:
+                return os.path.join(folder, f)
+    except OSError:
+        pass
+    return None
 
 
 def _progress(rid, **kv):
@@ -219,13 +336,14 @@ def _progress(rid, **kv):
 
 def _run_song(r) -> None:
     from .sources import _yt, _yt_call
-    album, year, track_no, cover, album_artist = r["album"], r["year"], None, r["cover_url"], _first_artist(r["artist"])
+    album, year, track_no, cover = r["album"], r["year"], None, r["cover_url"]
+    album_artist = _library_artist(_first_artist(r["artist"]))
     info = _yt_call(_yt().get_song, r["source_id"]) or {}
     details = info.get("videoDetails") or {}
     title = r["title"] or details.get("title") or r["source_id"]
-    # Put a single song with its album when YouTube Music knows it; otherwise in "Singles".
-    folder = os.path.join(config.REQUESTS_DIR, safe_name(album_artist, "Unknown Artist"), safe_name(album or "Singles", "Singles"))
-    os.makedirs(folder, exist_ok=True)
+    # With its album when YouTube Music knows it (joining that album's folder if it's already there);
+    # otherwise in the artist's "Singles" folder.
+    folder = album_folder(album_artist, album or "Singles")
     _progress(r["id"], total=1, done=0)
     _download_track(r["source_id"], folder, title, r["artist"], album or "Singles", album_artist, track_no, year)
     if album:
@@ -240,12 +358,12 @@ def _run_album(r) -> None:
         raise RuntimeError("YouTube Music didn't return the album. Try again later.")
     album = a.get("title") or r["title"]
     album_artist = ", ".join(x.get("name") for x in a.get("artists") or [] if x.get("name")) or r["artist"]
+    album_artist = _library_artist(album_artist)
     year = str(a.get("year") or r["year"] or "") or None
     tracks = [t for t in a.get("tracks") or [] if t.get("videoId")]
     if not tracks:
         raise RuntimeError("YouTube Music has no playable songs for this album.")
-    folder = os.path.join(config.REQUESTS_DIR, safe_name(_first_artist(album_artist), "Unknown Artist"), safe_name(album, r["source_id"]))
-    os.makedirs(folder, exist_ok=True)
+    folder = album_folder(_first_artist(album_artist), album)
     _save_cover(_yt_thumb(a.get("thumbnails")) or r["cover_url"], folder)
     _progress(r["id"], total=len(tracks), done=0, title=album, artist=album_artist, year=year)
     failed = []
@@ -267,6 +385,16 @@ def _run_album(r) -> None:
 def _next():
     with db.session() as conn:
         return conn.execute("SELECT * FROM music_requests WHERE status='queued' ORDER BY created LIMIT 1").fetchone()
+
+
+def _startup():
+    try:
+        os.makedirs(target_dir(), exist_ok=True)
+        if move_earlier_downloads():
+            _scan_soon()
+    except Exception:
+        log.exception("Couldn't file earlier requests in the library")
+    _worker()
 
 
 def _worker():
@@ -310,6 +438,5 @@ def start() -> None:
     with _lock:
         if not _started:
             _started = True
-            os.makedirs(config.REQUESTS_DIR, exist_ok=True)
-            threading.Thread(target=_worker, daemon=True, name="requests").start()
+            threading.Thread(target=_startup, daemon=True, name="requests").start()
     _wake.set()

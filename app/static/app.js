@@ -1896,6 +1896,10 @@ async function drawRequests() {
   const d = await api('/requests');
   if (!$('#req-list')) return;
   box.innerHTML = d.items.length ? d.items.map(reqRow).join('') : '<p class="muted">Nothing requested yet.</p>';
+  const w = d.saving_to, note = $('#req-where');
+  if (w && note) note.innerHTML = w.in_library
+    ? `Requested music is filed in your music folder (<code>${esc(w.folder)}</code>) as Artist / Album / songs, joining folders that are already there.`
+    : `Your music folder is read-only, so requested music is kept in <code>${esc(w.folder)}</code> for now (it still plays). To file it with the rest of your music, make the music volume writable: in the stack, change <code>/music:ro</code> to <code>/music</code> and update. Waveshelf then moves it over by itself.`;
   clearTimeout(reqPoll);
   if (d.items.some(r => ['queued', 'downloading'].includes(r.status))) reqPoll = setTimeout(drawRequests, 4000);
 }
@@ -2034,7 +2038,7 @@ const views = {
         <select class="field" name="kind"><option value="album">Albums</option><option value="song" ${kind === 'song' ? 'selected' : ''}>Songs</option></select>
         <button class="btn primary">Search</button></form>
       ${q ? `<h2 class="sec">${kind === 'song' ? 'Songs' : 'Albums'} on YouTube Music</h2><div class="req-results">${results}</div>` : ''}
-      <h2 class="sec">${S.me.is_admin ? 'Requests' : 'Your requests'}</h2><div id="req-list"><p class="muted">Loading…</p></div>`;
+      <h2 class="sec">${S.me.is_admin ? 'Requests' : 'Your requests'}</h2>${S.me.is_admin ? '<p class="muted req-where" id="req-where"></p>' : ''}<div id="req-list"><p class="muted">Loading…</p></div>`;
   },
 
   async search(params) {

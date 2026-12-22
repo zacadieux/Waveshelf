@@ -21,12 +21,16 @@ PODCAST_DIR = os.path.abspath(os.environ.get("PODCAST_DIR", os.path.join(DATA_DI
 COVER_DIR = os.path.join(DATA_DIR, "covers")
 # Requests: search YouTube Music for a song or album and download it into the library.
 REQUESTS = _bool(os.environ.get("REQUESTS"), True)
-# Where requested music is saved (your music folder can stay read-only). It's scanned like MUSIC_DIRS.
-REQUESTS_DIR = os.path.abspath(os.environ.get("REQUESTS_DIR", os.path.join(DATA_DIR, "requests")))
+# Where requested music is saved. Left unset: the first music folder, filed as Artist/Album/NN Title
+# (the music volume must then be writable, i.e. without :ro); if it's read-only, the fallback below.
+REQUESTS_DIR = os.path.abspath(os.environ["REQUESTS_DIR"]) if os.environ.get("REQUESTS_DIR") else None
+REQUESTS_FALLBACK_DIR = os.path.join(DATA_DIR, "requests")
 # Requests from users who aren't admins wait for an admin to approve them.
 REQUESTS_NEED_APPROVAL = _bool(os.environ.get("REQUESTS_NEED_APPROVAL"), True)
-if REQUESTS and os.path.abspath(REQUESTS_DIR) not in [os.path.abspath(d) for d in MUSIC_DIRS]:
-    MUSIC_DIRS = MUSIC_DIRS + [REQUESTS_DIR]
+for _extra in ([REQUESTS_DIR] if REQUESTS_DIR else []) + [REQUESTS_FALLBACK_DIR] if REQUESTS else []:
+    if os.path.abspath(_extra) not in [os.path.abspath(d) for d in MUSIC_DIRS] and \
+            not any(os.path.abspath(_extra).startswith(os.path.abspath(d) + os.sep) for d in MUSIC_DIRS):
+        MUSIC_DIRS = MUSIC_DIRS + [_extra]
 DB_PATH = os.path.join(DATA_DIR, "waveshelf.db")
 
 SCAN_ON_START = _bool(os.environ.get("SCAN_ON_START"), True)

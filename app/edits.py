@@ -160,7 +160,7 @@ def reapply(conn) -> int:
 
 def _tidy(conn):
     for row in conn.execute("SELECT id, cover_path FROM albums WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks)").fetchall():
-        if row["cover_path"] and os.path.exists(row["cover_path"]) and row["cover_path"].startswith(config.COVER_DIR):
+        if row["cover_path"] and os.path.exists(row["cover_path"]) and row["cover_path"].startswith(config.COVER_DIR + os.sep):
             try:
                 os.remove(row["cover_path"])
             except OSError:
