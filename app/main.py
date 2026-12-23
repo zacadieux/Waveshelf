@@ -211,6 +211,11 @@ def _login_response(conn, user_id: int) -> JSONResponse:
     return resp
 
 
+def _name_taken(conn, name: str) -> bool:
+    """Usernames are matched ignoring capitals when signing in, so "Zac" and "zac" can't both exist."""
+    return bool(conn.execute("SELECT 1 FROM users WHERE username=? COLLATE NOCASE", (name.strip(),)).fetchone())
+
+
 def _validate(c: Credentials):
     if len(c.username.strip()) < 2 or len(c.password) < 6:
         raise HTTPException(400, "Username needs 2+ characters and password 6+ characters")
@@ -234,15 +239,30 @@ def setup(c: Credentials):
         return _login_response(conn, uid)
 
 
+SIGNUPS_PER_IP = 3        # account requests from one address per hour
+MAX_WAITING = 25          # accounts waiting for approval at once
+_signups: dict[str, list[float]] = {}
+
+
 @app.post("/api/signup")
-def signup(c: Credentials):
+def signup(c: Credentials, request: Request):
     """New accounts wait until an admin approves them (Settings → Users)."""
     if not config.ALLOW_SIGNUP:
         raise HTTPException(403, "Sign-up is turned off; ask an admin for an account")
     _validate(c)
+    ip = request.client.host if request.client else "?"
+    now = time.time()
+    recent = [t for t in _signups.get(ip, []) if now - t < 3600]
+    if len(recent) >= SIGNUPS_PER_IP:
+        raise HTTPException(429, "Too many account requests from here. Try again in an hour.")
     with db.session() as conn:
-        if conn.execute("SELECT 1 FROM users WHERE username=?", (c.username.strip(),)).fetchone():
+        if _name_taken(conn, c.username):
             raise HTTPException(400, "That username is taken")
+        if conn.execute("SELECT COUNT(*) FROM users WHERE approved=0").fetchone()[0] >= MAX_WAITING:
+            raise HTTPException(429, "Lots of accounts are already waiting for approval. Try again later.")
+        _signups[ip] = recent + [now]
+        if len(_signups) > 2000:
+            _signups.clear()
         conn.execute("INSERT INTO users(username,pw_hash,is_admin,created,approved) VALUES(?,?,0,?,0)",
                      (c.username.strip(), auth.hash_password(c.password), int(time.time())))
     return {"pending": True, "message": "Account created. An admin needs to approve it before you can sign in."}
@@ -1446,7 +1466,7 @@ def admin_users(user=Depends(admin_user)):
 def admin_create_user(body: NewUser, user=Depends(admin_user)):
     _validate(Credentials(username=body.username, password=body.password))
     with db.session() as conn:
-        if conn.execute("SELECT 1 FROM users WHERE username=?", (body.username.strip(),)).fetchone():
+        if _name_taken(conn, body.username):
             raise HTTPException(400, "That username is taken")
         uid = conn.execute("INSERT INTO users(username,pw_hash,is_admin,created) VALUES(?,?,?,?)",
                            (body.username.strip(), auth.hash_password(body.password), int(body.is_admin),
@@ -1469,12 +1489,41 @@ def admin_approve_user(uid: int, user=Depends(admin_user)):
     return {"ok": True}
 
 
+class UserChange(BaseModel):
+    password: str | None = None
+    is_admin: bool | None = None
+
+
+@app.patch("/api/admin/users/{uid}")
+def admin_change_user(uid: int, body: UserChange, user=Depends(admin_user)):
+    """Set a new password for someone who forgot theirs, or make someone an admin (or not)."""
+    with db.session() as conn:
+        if not conn.execute("SELECT 1 FROM users WHERE id=?", (uid,)).fetchone():
+            raise HTTPException(404, "No such user")
+        if body.password is not None:
+            if len(body.password) < 6:
+                raise HTTPException(400, "Passwords need 6+ characters")
+            conn.execute("UPDATE users SET pw_hash=? WHERE id=?", (auth.hash_password(body.password), uid))
+            conn.execute("DELETE FROM sessions WHERE user_id=?", (uid,))  # signed out everywhere
+        if body.is_admin is not None:
+            if uid == user["id"] and not body.is_admin:
+                raise HTTPException(400, "You can't remove your own admin rights")
+            conn.execute("UPDATE users SET is_admin=?, approved=1 WHERE id=?", (int(body.is_admin), uid))
+    auth.forget()
+    return {"ok": True}
+
+
 @app.delete("/api/admin/users/{uid}")
 def admin_delete_user(uid: int, user=Depends(admin_user)):
     if uid == user["id"]:
         raise HTTPException(400, "You can't delete yourself")
     with db.session() as conn:
         conn.execute("DELETE FROM users WHERE id=?", (uid,))
+        # tables that don't clear themselves with the account
+        for table in ("request_hides", "scrobble_queue"):
+            conn.execute(f"DELETE FROM {table} WHERE user_id=?", (uid,))
+        conn.execute("DELETE FROM music_requests WHERE user_id=? AND status='waiting'", (uid,))
+    podcast_recs.forget(uid)
     auth.forget()
     return {"ok": True}
 

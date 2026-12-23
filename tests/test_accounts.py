@@ -70,3 +70,30 @@ def test_new_accounts_wait_for_an_admin(client):
     assert me["username"] == "newbie" and me["requests"] and me["pending_users"] == 0
     assert new.get("/api/requests").status_code == 200  # approved people can use Request
     assert new.post(f"/api/admin/users/{waiting['id']}/approve").status_code == 403
+
+
+def test_admin_can_reset_password_and_change_admin(client):
+    other = _second(client)
+    uid = other.get("/api/me").json()["id"]
+    assert other.patch(f"/api/admin/users/{uid}", json={"password": "hacked123"}).status_code == 403
+    assert client.patch(f"/api/admin/users/{uid}", json={"password": "brandnew1"}).status_code == 200
+    assert other.get("/api/me").status_code == 401          # signed out everywhere
+    fresh = TestClient(app)
+    assert fresh.post("/api/login", json={"username": "second", "password": "secret456"}).status_code == 401
+    assert fresh.post("/api/login", json={"username": "second", "password": "brandnew1"}).status_code == 200
+    assert client.patch(f"/api/admin/users/{uid}", json={"is_admin": True}).status_code == 200
+    assert fresh.get("/api/me").json()["is_admin"]
+    me = client.get("/api/me").json()["id"]
+    assert client.patch(f"/api/admin/users/{me}", json={"is_admin": False}).status_code == 400
+    client.patch(f"/api/admin/users/{uid}", json={"is_admin": False, "password": "secret456"})
+
+
+def test_usernames_ignore_capitals_and_signups_are_limited(client):
+    import app.main as m
+    m._signups.clear()
+    assert TestClient(app).post("/api/signup", json={"username": "Tester", "password": "whatever1"}).status_code == 400
+    assert client.post("/api/admin/users", json={"username": "TESTER", "password": "whatever1"}).status_code == 400
+    codes = [TestClient(app).post("/api/signup", json={"username": f"spam{i}", "password": "spam1234"}).status_code
+             for i in range(5)]
+    assert codes[:3] == [200, 200, 200] and codes[3:] == [429, 429]
+    m._signups.clear()

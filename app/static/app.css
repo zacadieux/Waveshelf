@@ -847,3 +847,11 @@ body:not(.np-turntable):not(.playing) #sh-cover { transform: scale(.94); }
 
 .toast.has-action { display: flex; align-items: center; gap: 14px; pointer-events: auto; }
 .toast-act { background: none; border: 0; color: inherit; text-decoration: underline; text-underline-offset: 3px; font: inherit; font-weight: 700; cursor: pointer; padding: 2px 4px; }
+
+/* phones have no top bar: links to the pages only it has */
+.phone-links { display: none; gap: 8px; margin: -6px 0 18px; overflow-x: auto; scrollbar-width: none; }
+.phone-links::-webkit-scrollbar { display: none; }
+@media (max-width: 860px) { .phone-links { display: flex; } }
+#tabbar [data-nav="settings"] { position: relative; }
+#tabbar [data-nav="settings"].has-pending::after { content: ""; position: absolute; top: 8px; left: calc(50% + 6px); width: 8px; height: 8px;
+  border-radius: 50%; background: var(--brass); }

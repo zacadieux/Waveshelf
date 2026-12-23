@@ -1265,6 +1265,17 @@ function promptModal(title, label, value = '') {
     $('#modal').onclick = e => { if (e.target.closest('[data-close]')) { closeModal(); resolve(null); } };
   });
 }
+function newPasswordModal(id, name) {
+  openModal(`<h3>New password for ${esc(name)}</h3><p class="muted">They'll be signed out everywhere and can sign in with this password.</p>
+    <form id="npw"><input class="field" name="pw" type="text" minlength="6" required placeholder="New password (6+ characters)" autocomplete="off">
+    <div class="modal-actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Set password</button></div></form>`);
+  $('#npw input').focus();
+  $('#npw').onsubmit = async e => {
+    e.preventDefault();
+    try { await api('/admin/users/' + id, { method: 'PATCH', body: { password: e.target.pw.value } }); closeModal(); toast(`New password set for ${name}`); }
+    catch (err) { toast(err.message, true); }
+  };
+}
 function confirmModal(title, text, okLabel = 'Delete') {
   return new Promise(resolve => {
     openModal(`<h3>${esc(title)}</h3><p class="muted">${esc(text)}</p><div class="modal-actions">
@@ -2033,7 +2044,8 @@ const views = {
     const quick = [`<a href="#/liked"><span class="liked-art">♥</span>Liked Songs</a>`,
       ...S.playlists.slice(0, 5).map(p => `<a href="#/playlist/${p.id}"><img src="${playlistCover(p, 128)}" alt="">${esc(p.name)}</a>`)];
     const topId = d.top_tracks.length ? registerList(d.top_tracks.map(trackItem)) : null;
-    return `<h1 class="page greet">${greet}, ${esc(S.me.username)}</h1>${resume}
+    const phoneLinks = `<nav class="phone-links"><a class="chip" href="#/releases">New releases</a>${S.me.requests ? '<a class="chip" href="#/requests">Request music</a>' : ''}<a class="chip" href="#/history">History</a></nav>`;
+    return `<h1 class="page greet">${greet}, ${esc(S.me.username)}</h1>${phoneLinks}${resume}
       <div class="quick">${quick.join('')}<a href="#" data-act="new-playlist" class="quick-new"><span class="liked-art">+</span>New playlist</a></div>
       ${mixRow(d.mixes)}
       ${relRow(d.new_releases)}
@@ -2307,7 +2319,7 @@ const views = {
           ${!NATIVE && 'Notification' in window && Notification.permission !== 'granted' ? '<button class="btn small" id="notify-accounts">Notify me in this browser</button>' : ''}</p>
         ${users.map(u => `<div class="user-row${u.approved ? '' : ' pending'}"><span>${esc(u.username)} ${u.is_admin ? '<span class="badge green">admin</span>' : ''}${u.approved ? '' : ' <span class="badge">waiting for approval</span>'}</span>
           ${u.id === S.me.id ? '<span class="muted">you</span>' : u.approved
-            ? `<button class="btn small danger" data-deluser="${u.id}" data-name="${esc(u.username)}">Remove</button>`
+            ? `<button class="btn small" data-usermenu="${u.id}" data-name="${esc(u.username)}" data-admin="${u.is_admin ? 1 : 0}">Manage</button>`
             : `<span class="user-acts"><button class="btn small primary" data-approve="${u.id}" data-name="${esc(u.username)}">Approve</button><button class="btn small" data-deny="${u.id}" data-name="${esc(u.username)}">Decline</button></span>`}</div>`).join('')}
         <form id="user-form" class="form-row" style="margin-top:14px"><input class="field" name="username" placeholder="Username" required>
           <input class="field" name="password" type="password" placeholder="Password (6+ chars)" required minlength="6">
@@ -2837,9 +2849,21 @@ function wireSettings() {
     if (!await confirmModal('Decline this account?', `${b.dataset.name} won't be able to sign in. They can ask again later.`, 'Decline')) return;
     await api('/admin/users/' + b.dataset.deny, { method: 'DELETE' }); S.me.pending_users = Math.max(0, (S.me.pending_users || 1) - 1); syncPendingDot(); route();
   });
-  $$('[data-deluser]').forEach(b => b.onclick = async () => {
-    if (!await confirmModal('Remove user?', `${b.dataset.name}'s playlists, likes and history will be deleted.`, 'Remove')) return;
-    await api('/admin/users/' + b.dataset.deluser, { method: 'DELETE' }); route();
+  $$('[data-usermenu]').forEach(b => b.onclick = () => {
+    const { usermenu: id, name } = b.dataset, admin = b.dataset.admin === '1', r = b.getBoundingClientRect();
+    showMenu(r.left, r.bottom + 4, [
+      { label: 'Set a new password…', fn: () => newPasswordModal(id, name) },
+      { label: admin ? 'Remove admin rights' : 'Make admin', fn: async () => {
+        if (!admin && !await confirmModal(`Make ${name} an admin?`, 'Admins can approve accounts and requests, manage users, scan and edit the library.', 'Make admin')) return;
+        await api('/admin/users/' + id, { method: 'PATCH', body: { is_admin: !admin } });
+        toast(admin ? `${name} is no longer an admin` : `${name} is an admin now`); route();
+      } },
+      '-',
+      { label: 'Remove account…', fn: async () => {
+        if (!await confirmModal(`Remove ${name}?`, `${name}'s playlists, likes and history will be deleted. Your music files aren't touched.`, 'Remove')) return;
+        await api('/admin/users/' + id, { method: 'DELETE' }); toast(`Removed ${name}`); route();
+      } },
+    ]);
   });
 }
 
@@ -2993,7 +3017,9 @@ function watchAccountRequests() {
   accountTimer = setInterval(checkAccountRequests, 60_000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) checkAccountRequests(); });
 }
-function syncPendingDot() { $('#user-chip')?.classList.toggle('has-pending', !!S.me?.pending_users); }
+function syncPendingDot() {
+  for (const el of $$('#user-chip, #tabbar [data-nav="settings"]')) el.classList.toggle('has-pending', !!S.me?.pending_users);
+}
 // What this device remembers for the signed-in person (not settings like theme or volume, which belong to the device).
 const ACCOUNT_KEYS = ['ws.queue', 'ws.stateSaved', 'ws.resumeDismissed', 'ws.releasesSeen', 'ws-longpos'];
 function forgetAccount() {
