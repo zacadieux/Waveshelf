@@ -8,9 +8,17 @@ import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import android.os.Bundle
+import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
@@ -26,6 +34,8 @@ class PlaybackService : MediaSessionService() {
     companion object {
         /** The running service, so the page's equalizer changes can reach it. */
         @Volatile var current: PlaybackService? = null
+
+        private val SKIP_30 = SessionCommand("waveshelf.SKIP_30", Bundle.EMPTY)
 
         /** Set by MainActivity while the Waveshelf page is loaded. Returns true if the page handled it. */
         var onRemoteCommand: ((String) -> Boolean)? = null
@@ -135,7 +145,25 @@ class PlaybackService : MediaSessionService() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        session = MediaSession.Builder(this, player).setSessionActivity(openApp).build()
+        val callback = object : MediaSession.Callback {
+            override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
+                MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(
+                        MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(SKIP_30).build())
+                    .build()
+
+            override fun onCustomCommand(
+                session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle
+            ): ListenableFuture<SessionResult> {
+                if (customCommand.customAction == SKIP_30.customAction) skipForward()
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+        }
+        session = MediaSession.Builder(this, player).setSessionActivity(openApp).setCallback(callback).build()
+        // Podcast episodes get a "skip 30 seconds" button in the notification and on the lock screen.
+        exo.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = updateButtons(mediaItem)
+        })
 
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider.Builder(this).build().apply {
@@ -145,6 +173,28 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+
+    private val skipButton by lazy {
+        CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_30)
+            .setDisplayName("Skip forward 30 seconds")
+            .setCustomIconResId(R.drawable.ic_skip30)
+            .setSessionCommand(SKIP_30)
+            .build()
+    }
+    private var showingSkip = false
+
+    private fun updateButtons(item: MediaItem?) {
+        val episode = item?.mediaId?.contains("/api/episodes/") == true
+        if (episode == showingSkip) return
+        showingSkip = episode
+        session?.setCustomLayout(if (episode) ImmutableList.of(skipButton) else ImmutableList.of())
+    }
+
+    private fun skipForward() {
+        val p = exoRef ?: return
+        val end = p.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: Long.MAX_VALUE
+        p.seekTo(minOf(p.currentPosition + 30_000L, end - 1_000L).coerceAtLeast(0L))
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Swiping the app away keeps music going if it's playing; otherwise shut down.

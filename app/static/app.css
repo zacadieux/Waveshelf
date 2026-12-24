@@ -855,3 +855,7 @@ body:not(.np-turntable):not(.playing) #sh-cover { transform: scale(.94); }
 #tabbar [data-nav="settings"] { position: relative; }
 #tabbar [data-nav="settings"].has-pending::after { content: ""; position: absolute; top: 8px; left: calc(50% + 6px); width: 8px; height: 8px;
   border-radius: 50%; background: var(--brass); }
+
+/* skip forward 30 seconds (podcast episodes) */
+.skip30 svg text { fill: currentColor; stroke: none; }
+.skip30.hidden { display: none !important; }

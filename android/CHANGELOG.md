@@ -1,5 +1,8 @@
 # Waveshelf for Android — changes
 
+## 1.4.1
+- Podcast episodes have a "skip forward 30 seconds" button in the notification and on the lock screen.
+
 ## 1.4.0
 - Admins get a notification when someone asks for an account on the server, even with the app closed (checked about every 15 minutes). Tapping it opens Settings to approve or decline.
 - Signing in as a different person on the same phone starts with an empty queue instead of the last person's.

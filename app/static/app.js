@@ -582,6 +582,7 @@ volEl.addEventListener('input', () => { S.settings.volume = volEl.value / 100; a
 $('#btn-mute').onclick = () => { audio.muted = !audio.muted; $('#btn-mute').classList.toggle('on', audio.muted); };
 $('#btn-play').onclick = togglePlay;
 $('#btn-next').onclick = () => next();
+$('#btn-fwd30').onclick = () => seek(curTime() + 30);
 $('#btn-prev').onclick = prev;
 $('#btn-shuffle').onclick = () => setShuffle(!P.shuffle);
 $('#btn-repeat').onclick = () => {
@@ -776,6 +777,7 @@ function renderNowPlaying() {
   $('#np-like').textContent = it.liked ? '♥' : '♡';
   syncFlagButtons();
   $('#btn-rate').classList.toggle('hidden', it.type !== 'episode');
+  for (const b of $$('#btn-fwd30, #sh-fwd30')) b.classList.toggle('hidden', it.type !== 'episode');
   $('#btn-rate').textContent = rateFor(it) + '×';
   document.title = `${it.title} · ${it.sub || ''}`;
   if ('mediaSession' in navigator) {
