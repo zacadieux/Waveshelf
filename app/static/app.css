@@ -859,3 +859,7 @@ body:not(.np-turntable):not(.playing) #sh-cover { transform: scale(.94); }
 /* skip forward 30 seconds (podcast episodes) */
 .skip30 svg text { fill: currentColor; stroke: none; }
 .skip30.hidden { display: none !important; }
+
+/* podcast chapters (in the lyrics pane) */
+.ly-line.chapter { display: flex; gap: 14px; align-items: baseline; text-align: left; font-size: 1.05rem; }
+.ly-line.chapter .ch-time { flex: none; min-width: 3.6em; font-size: .8rem; font-variant-numeric: tabular-nums; opacity: .7; }

@@ -1240,6 +1240,11 @@ def refresh_all(user=Depends(current_user)):
     return {"ok": True}
 
 
+@app.get("/api/episodes/{eid}/chapters")
+def episode_chapters(eid: int, user=Depends(current_user)):
+    return {"chapters": podcasts.chapters(eid)}
+
+
 @app.get("/api/episodes/{eid}/stream")
 async def stream_episode(eid: int, request: Request, user=Depends(current_user)):
     with db.session() as conn:

@@ -36,6 +36,7 @@ class PlaybackService : MediaSessionService() {
         @Volatile var current: PlaybackService? = null
 
         private val SKIP_30 = SessionCommand("waveshelf.SKIP_30", Bundle.EMPTY)
+        private val BACK_15 = SessionCommand("waveshelf.BACK_15", Bundle.EMPTY)
 
         /** Set by MainActivity while the Waveshelf page is loaded. Returns true if the page handled it. */
         var onRemoteCommand: ((String) -> Boolean)? = null
@@ -149,18 +150,21 @@ class PlaybackService : MediaSessionService() {
             override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
                 MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(
-                        MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(SKIP_30).build())
+                        MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(SKIP_30).add(BACK_15).build())
                     .build()
 
             override fun onCustomCommand(
                 session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle
             ): ListenableFuture<SessionResult> {
-                if (customCommand.customAction == SKIP_30.customAction) skipForward()
+                when (customCommand.customAction) {
+                    SKIP_30.customAction -> skipBy(30_000L)
+                    BACK_15.customAction -> skipBy(-15_000L)
+                }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
         }
         session = MediaSession.Builder(this, player).setSessionActivity(openApp).setCallback(callback).build()
-        // Podcast episodes get a "skip 30 seconds" button in the notification and on the lock screen.
+        // Podcast episodes get back-15 and forward-30 buttons in the notification and on the lock screen.
         exo.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = updateButtons(mediaItem)
         })
@@ -181,19 +185,26 @@ class PlaybackService : MediaSessionService() {
             .setSessionCommand(SKIP_30)
             .build()
     }
+    private val backButton by lazy {
+        CommandButton.Builder(CommandButton.ICON_SKIP_BACK_15)
+            .setDisplayName("Back 15 seconds")
+            .setCustomIconResId(R.drawable.ic_back15)
+            .setSessionCommand(BACK_15)
+            .build()
+    }
     private var showingSkip = false
 
     private fun updateButtons(item: MediaItem?) {
         val episode = item?.mediaId?.contains("/api/episodes/") == true
         if (episode == showingSkip) return
         showingSkip = episode
-        session?.setCustomLayout(if (episode) ImmutableList.of(skipButton) else ImmutableList.of())
+        session?.setCustomLayout(if (episode) ImmutableList.of(backButton, skipButton) else ImmutableList.of())
     }
 
-    private fun skipForward() {
+    private fun skipBy(ms: Long) {
         val p = exoRef ?: return
         val end = p.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: Long.MAX_VALUE
-        p.seekTo(minOf(p.currentPosition + 30_000L, end - 1_000L).coerceAtLeast(0L))
+        p.seekTo(minOf(p.currentPosition + ms, end - 1_000L).coerceAtLeast(0L))
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {

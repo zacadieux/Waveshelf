@@ -1,5 +1,8 @@
 # Waveshelf for Android — changes
 
+## 1.4.2
+- Podcast episodes also have a "back 15 seconds" button in the notification and on the lock screen.
+
 ## 1.4.1
 - Podcast episodes have a "skip forward 30 seconds" button in the notification and on the lock screen.
 

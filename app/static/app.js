@@ -583,6 +583,7 @@ $('#btn-mute').onclick = () => { audio.muted = !audio.muted; $('#btn-mute').clas
 $('#btn-play').onclick = togglePlay;
 $('#btn-next').onclick = () => next();
 $('#btn-fwd30').onclick = () => seek(curTime() + 30);
+$('#btn-back15').onclick = () => seek(Math.max(0, curTime() - 15));
 $('#btn-prev').onclick = prev;
 $('#btn-shuffle').onclick = () => setShuffle(!P.shuffle);
 $('#btn-repeat').onclick = () => {
@@ -682,17 +683,38 @@ function toggleLyrics(on = !lyricsOpen()) {
   S.settings.lyrics = on; store.set('settings', S.settings);
   if (on) loadLyrics(cur(), true);
 }
+const lyKey = it => it ? `${it.type}:${it.id}` : null;
+async function loadChapters(it, force) {
+  const box = $('#sh-lyrics');
+  if (LY.id === lyKey(it) && !force) return;
+  LY.id = lyKey(it); LY.lines = null; LY.idx = -1;
+  box.innerHTML = '<p class="ly-note">Looking for chapters…</p>';
+  let r;
+  try { r = await api(`/episodes/${it.id}/chapters`, { quiet: true }); } catch { r = { chapters: [] }; }
+  if (lyKey(cur()) !== LY.id || !lyricsOpen()) return;
+  const ch = r.chapters || [];
+  if (!ch.length) {
+    box.innerHTML = '<p class="ly-note">This episode has no chapters.</p><p class="ly-note small">Shows that mark chapters in their feed or file show them here.</p>';
+    return;
+  }
+  LY.lines = ch.map(c => ({ t: c.start, text: c.title }));
+  box.innerHTML = '<div class="ly-pad"></div>' + ch.map((c, i) =>
+    `<p class="ly-line chapter" data-i="${i}"><span class="ch-time">${fmt(c.start)}</span>${esc(c.title)}</p>`).join('') + '<div class="ly-pad"></div>';
+  box.scrollTop = 0;
+  syncLyrics(true);
+}
 async function loadLyrics(it, force = false) {
   const box = $('#sh-lyrics');
   if (!lyricsOpen()) return;
+  if (it?.type === 'episode') return loadChapters(it, force);
   if (!it || it.type !== 'track') { LY.id = null; LY.lines = null; box.innerHTML = '<p class="ly-note">Lyrics are shown for songs.</p>'; return; }
-  if (LY.id === it.id && !force) return;
-  if (LY.id === it.id && LY.lines !== undefined && box.children.length && !box.querySelector('.ly-retry')) return;
-  LY.id = it.id; LY.lines = null; LY.idx = -1;
+  if (LY.id === lyKey(it) && !force) return;
+  if (LY.id === lyKey(it) && LY.lines !== undefined && box.children.length && !box.querySelector('.ly-retry')) return;
+  LY.id = lyKey(it); LY.lines = null; LY.idx = -1;
   box.innerHTML = '<p class="ly-note">Looking for lyrics…</p>';
   let r;
   try { r = await api(`/tracks/${it.id}/lyrics`); } catch (e) { r = { status: 'error', message: e.message }; }
-  if (cur()?.id !== it.id || !lyricsOpen()) return;
+  if (lyKey(cur()) !== LY.id || !lyricsOpen()) return;
   if (r.status === 'busy' || r.status === 'error') {
     LY.id = null;
     box.innerHTML = `<p class="ly-note">${esc(r.status === 'busy' ? 'The lyrics service is busy right now.' : r.message || "Couldn't load lyrics.")}</p>
@@ -716,7 +738,7 @@ async function loadLyrics(it, force = false) {
   }
 }
 function syncLyrics(jump = false) {
-  if (!LY.lines || !lyricsOpen() || LY.id !== cur()?.id) return;
+  if (!LY.lines || !lyricsOpen() || LY.id !== lyKey(cur())) return;
   const t = curTime() + 0.2;
   let i = -1;
   for (let k = 0; k < LY.lines.length && LY.lines[k].t <= t; k++) i = k;
@@ -777,7 +799,9 @@ function renderNowPlaying() {
   $('#np-like').textContent = it.liked ? '♥' : '♡';
   syncFlagButtons();
   $('#btn-rate').classList.toggle('hidden', it.type !== 'episode');
-  for (const b of $$('#btn-fwd30, #sh-fwd30')) b.classList.toggle('hidden', it.type !== 'episode');
+  for (const b of $$('#btn-fwd30, #sh-fwd30, #btn-back15, #sh-back15')) b.classList.toggle('hidden', it.type !== 'episode');
+  const words = it.type === 'episode' ? 'Chapters' : 'Lyrics';
+  for (const b of $$('#btn-lyrics, #sh-lyrics-btn')) { b.title = words; b.setAttribute('aria-label', words); }
   $('#btn-rate').textContent = rateFor(it) + '×';
   document.title = `${it.title} · ${it.sub || ''}`;
   if ('mediaSession' in navigator) {

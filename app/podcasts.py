@@ -1,6 +1,7 @@
 """Podcast feeds: subscribe, refresh, search (iTunes directory) and downloads."""
 import calendar
 import html
+import json
 import logging
 import os
 import re
@@ -79,6 +80,32 @@ def _youtube_entries(parsed) -> list[tuple]:
     return out
 
 
+def _secs(value) -> float | None:
+    """'01:02:03.5', '62:03' or '3723' -> seconds."""
+    try:
+        return _duration(value)
+    except Exception:
+        return None
+
+
+def _feed_chapters(e) -> tuple[str | None, str | None]:
+    """Chapters an episode's feed entry gives: a link to a JSON chapters file (Podcasting 2.0), or
+    the chapters themselves (Podlove Simple Chapters). -> (chapters_url, chapters JSON)."""
+    url = None
+    pc = e.get("podcast_chapters")
+    if isinstance(pc, dict) and str(pc.get("url", "")).startswith(("http://", "https://")):
+        url = pc["url"][:1000]
+    listed = None
+    psc = e.get("psc_chapters")
+    if isinstance(psc, dict) and isinstance(psc.get("chapters"), list):
+        items = [{"start": _secs(c.get("start")), "title": (c.get("title") or "").strip()[:200]}
+                 for c in psc["chapters"] if isinstance(c, dict)]
+        items = [c for c in items if c["start"] is not None and c["title"]]
+        if items:
+            listed = json.dumps(sorted(items, key=lambda c: c["start"])[:500])
+    return url, listed
+
+
 def _rss_entries(parsed) -> list[tuple]:
     out = []
     for e in parsed.entries:
@@ -89,7 +116,8 @@ def _rss_entries(parsed) -> list[tuple]:
         img = (e.get("image") or {}).get("href") if isinstance(e.get("image"), dict) else None
         out.append((e.get("id") or url, e.get("title") or "Untitled episode",
                     _clean(e.get("summary") or e.get("description")), url, mime,
-                    calendar.timegm(pub) if pub else None, _duration(e.get("itunes_duration")), img))
+                    calendar.timegm(pub) if pub else None, _duration(e.get("itunes_duration")), img,
+                    *_feed_chapters(e)))
     return out
 
 
@@ -98,16 +126,23 @@ def _save_episodes(conn, podcast_id: int, rows: list[tuple]) -> int:
     if limit:  # only the newest few: older ones are never added (so they don't come back after trimming)
         rows = sorted(rows, key=lambda r: r[5] or 0, reverse=True)[:limit]
     new = 0
-    for guid, title, desc, url, mime, pub_ts, duration, img in rows:
-        values = (title, desc, url, mime, pub_ts, duration, img)
+    for row in rows:
+        guid, title, desc, url, mime, pub_ts, duration, img = row[:8]
+        ch_url, ch_list = (row[8], row[9]) if len(row) > 9 else (None, None)
+        values = (title, desc, url, mime, pub_ts, duration, img, ch_url, ch_list)
         cur = conn.execute("INSERT OR IGNORE INTO episodes(title,description,audio_url,mime,pub_date,duration,"
-                           "image_url,podcast_id,guid) VALUES(?,?,?,?,?,?,?,?,?)", values + (podcast_id, guid))
+                           "image_url,chapters_url,chapters,podcast_id,guid) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                           values + (podcast_id, guid))
         if cur.rowcount:
             new += 1
         else:
+            # a changed chapters link means the saved list is out of date; feed-listed chapters replace it
             conn.execute("UPDATE episodes SET title=?,description=COALESCE(NULLIF(?,''),description),audio_url=?,mime=?,"
-                         "pub_date=COALESCE(?,pub_date),duration=COALESCE(?,duration),image_url=? "
-                         "WHERE podcast_id=? AND guid=?", values + (podcast_id, guid))
+                         "pub_date=COALESCE(?,pub_date),duration=COALESCE(?,duration),image_url=?,"
+                         "chapters=CASE WHEN ? IS NOT NULL THEN ? "
+                         "WHEN COALESCE(chapters_url,'') != COALESCE(?,'') THEN NULL ELSE chapters END,"
+                         "chapters_url=? WHERE podcast_id=? AND guid=?",
+                         (title, desc, url, mime, pub_ts, duration, img, ch_list, ch_list, ch_url, ch_url, podcast_id, guid))
     trim(conn, podcast_id)
     return new
 
@@ -313,7 +348,8 @@ def _download_one(episode_id: int) -> None:
                                            kbps=config.PODCAST_DOWNLOAD_KBPS)
                 mime = "audio/mp4" if path.endswith(".m4a") else "audio/webm"
                 with db.session() as conn:
-                    conn.execute("UPDATE episodes SET local_path=?, mime=?, download_status='done' WHERE id=?",
+                    conn.execute("UPDATE episodes SET local_path=?, mime=?, download_status='done', "
+                                 "chapters=CASE WHEN chapters='[]' THEN NULL ELSE chapters END WHERE id=?",
                                  (path, mime, episode_id))
                 ratelimit.ok("download:" + host)
                 return
@@ -333,7 +369,8 @@ def _download_one(episode_id: int) -> None:
             os.replace(tmp, path)
             ratelimit.ok("download:" + host)
             with db.session() as conn:
-                conn.execute("UPDATE episodes SET local_path=?, download_status='done' WHERE id=?", (path, episode_id))
+                conn.execute("UPDATE episodes SET local_path=?, download_status='done', "
+                             "chapters=CASE WHEN chapters='[]' THEN NULL ELSE chapters END WHERE id=?", (path, episode_id))
     except Exception as exc:
         log.warning("Download failed for episode %s: %s", episode_id, exc)
         if "tmp" in locals() and os.path.exists(tmp):
@@ -443,3 +480,79 @@ def auto_manage(podcast_id: int) -> dict:
     if removed or downloading:
         log.info("Auto-download for podcast %s: %d downloading, %d replaced", podcast_id, downloading, len(removed))
     return {"downloading": downloading, "removed": len(removed), "slots": [e["id"] for e in slots]}
+
+
+# ------------------------------------------------------------------ chapters
+CHAPTERS_MAX_BYTES = 1_000_000
+
+
+def _json_chapters(data) -> list[dict]:
+    """Podcasting 2.0 JSON chapters -> [{start, title, url?}] (chapters marked toc:false are hidden ones)."""
+    out = []
+    for c in (data or {}).get("chapters") or []:
+        if not isinstance(c, dict) or c.get("toc") is False:
+            continue
+        start, title = c.get("startTime"), str(c.get("title") or "").strip()
+        if not isinstance(start, (int, float)) or not title:
+            continue
+        item = {"start": float(start), "title": title[:200]}
+        if isinstance(c.get("url"), str) and c["url"].startswith(("http://", "https://")):
+            item["url"] = c["url"][:1000]
+        out.append(item)
+    return sorted(out, key=lambda c: c["start"])[:500]
+
+
+def _file_chapters(path: str) -> list[dict]:
+    """Chapters stored inside a downloaded MP3 (ID3 CHAP frames)."""
+    try:
+        from mutagen.id3 import ID3
+        tags = ID3(path)
+    except Exception:
+        return []
+    out = []
+    for frame in tags.getall("CHAP"):
+        title = ""
+        for sub in getattr(frame, "sub_frames", {}).values():
+            if getattr(sub, "FrameID", "") == "TIT2" and sub.text:
+                title = str(sub.text[0]).strip()
+        if title:
+            out.append({"start": frame.start_time / 1000.0, "title": title[:200]})
+    return sorted(out, key=lambda c: c["start"])[:500]
+
+
+def chapters(eid: int) -> list[dict]:
+    """An episode's chapters: saved ones, else fetched from the feed's chapters link, else read from
+    the downloaded file. Saved after the first look (an empty list means there are none)."""
+    with db.session() as conn:
+        e = conn.execute("SELECT chapters, chapters_url, local_path FROM episodes WHERE id=?", (eid,)).fetchone()
+    if not e:
+        return []
+    if e["chapters"] is not None:
+        try:
+            return json.loads(e["chapters"])
+        except ValueError:
+            pass
+    found, final = [], True
+    if e["chapters_url"]:
+        try:
+            host = httpx.URL(e["chapters_url"]).host
+            ratelimit.acquire(host, max_wait=20)
+            with httpx.stream("GET", e["chapters_url"], headers=UA, timeout=20, follow_redirects=True) as r:
+                r.raise_for_status()
+                body = b""
+                for part in r.iter_bytes():
+                    body += part
+                    if len(body) > CHAPTERS_MAX_BYTES:
+                        raise ValueError("chapters file too big")
+            found = _json_chapters(json.loads(body))
+        except (httpx.HTTPError, ratelimit.Busy) as ex:
+            log.info("Chapters for episode %s not reachable right now: %s", eid, ex)
+            final = False  # try again next time
+        except ValueError as ex:
+            log.info("Chapters for episode %s unreadable: %s", eid, ex)
+    if not found and e["local_path"] and os.path.exists(e["local_path"]):
+        found = _file_chapters(e["local_path"])
+    if final or found:
+        with db.session() as conn:
+            conn.execute("UPDATE episodes SET chapters=? WHERE id=?", (json.dumps(found), eid))
+    return found
