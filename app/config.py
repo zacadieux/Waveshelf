@@ -39,6 +39,11 @@ SCAN_INTERVAL_MIN = int(os.environ.get("SCAN_INTERVAL_MIN", "60") or 0)
 # Check podcast feeds for new episodes every N hours (0 = manual only).
 PODCAST_REFRESH_HOURS = float(os.environ.get("PODCAST_REFRESH_HOURS", "2") or 0)
 # Let anyone create an account from the login page (otherwise admins add users).
+# Where the sign-in page's "Get the Android app" button leads: the newest Android release of this repository
+# on GitHub, or a link of your own (ANDROID_APP_URL). ANDROID_APP=false hides the button.
+ANDROID_APP = _bool(os.environ.get("ANDROID_APP"), True)
+ANDROID_APP_URL = os.environ.get("ANDROID_APP_URL", "").strip() or None
+APP_REPO = os.environ.get("APP_REPO", "zacadieux/Waveshelf").strip()
 ALLOW_SIGNUP = _bool(os.environ.get("ALLOW_SIGNUP"), True)  # new accounts still wait for an admin
 # Mark the session cookie Secure (set to true when served over HTTPS).
 COOKIE_SECURE = _bool(os.environ.get("COOKIE_SECURE"), False)

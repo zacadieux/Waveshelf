@@ -1958,6 +1958,46 @@ def manifest():
     return FileResponse(os.path.join(STATIC, "manifest.webmanifest"), media_type="application/manifest+json")
 
 
+_app_link: dict = {"url": None, "at": 0.0}
+
+
+def _android_apk_url() -> str | None:
+    """Download link of the newest Android release's APK on GitHub (looked up at most once an hour)."""
+    if config.ANDROID_APP_URL:
+        return config.ANDROID_APP_URL
+    if _app_link["url"] and time.time() - _app_link["at"] < 3600:
+        return _app_link["url"]
+    try:
+        r = httpx.get(f"https://api.github.com/repos/{config.APP_REPO}/releases", params={"per_page": 20},
+                      headers={"Accept": "application/vnd.github+json", "User-Agent": "Waveshelf"}, timeout=10)
+        r.raise_for_status()
+        for rel in r.json():
+            if rel.get("draft") or rel.get("prerelease") or not str(rel.get("tag_name", "")).startswith("android-v"):
+                continue
+            apk = next((a["browser_download_url"] for a in rel.get("assets", []) if a.get("name", "").endswith(".apk")), None)
+            if apk:
+                _app_link.update(url=apk, at=time.time(), version=rel["tag_name"].removeprefix("android-v"))
+                return apk
+    except (httpx.HTTPError, ValueError) as exc:
+        log.info("Couldn't look up the newest Android app: %s", exc)
+    return _app_link["url"]  # last known, if any
+
+
+@app.get("/api/app")
+def app_info():
+    """What the sign-in page offers (no sign-in needed)."""
+    return {"android": config.ANDROID_APP}
+
+
+@app.get("/get-app")
+def get_app():
+    """The sign-in page's "Get the Android app": the newest APK, or the releases page if GitHub can't be reached."""
+    if not config.ANDROID_APP:
+        raise HTTPException(404, "Not offered on this server")
+    url = _android_apk_url() or f"https://github.com/{config.APP_REPO}/releases"
+    return RedirectResponse(url, status_code=302, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/{path:path}")
 def spa(path: str):
     if path.startswith("api/"):

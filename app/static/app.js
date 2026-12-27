@@ -3004,6 +3004,24 @@ function showLogin(status) {
   $('#login-form').password.autocomplete = loginMode === 'login' ? 'current-password' : 'new-password';
   $('#login-toggle').classList.toggle('hidden', !(status?.allow_signup || S.allowSignup) || loginMode === 'setup');
   $('#login-toggle').textContent = loginMode === 'signup' ? 'I already have an account' : 'Create an account';
+  if (loginMode !== 'setup') offerApp();
+}
+// Offer the Android app on the sign-in page (not inside the app itself).
+async function offerApp() {
+  if (NATIVE || offerApp.done) return;
+  offerApp.done = true;
+  let info;
+  try { info = await (await fetch('/api/app')).json(); } catch { return; }
+  if (!info?.android) return;
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  $('#get-app-android').classList.toggle('hidden', ios);
+  $('#get-app-ios').classList.toggle('hidden', !ios);
+  $('#get-app-origin').textContent = location.origin;
+  $('#get-app-copy').onclick = async () => {
+    try { await navigator.clipboard.writeText(location.origin); $('#get-app-copy').textContent = 'Copied'; }
+    catch { getSelection().selectAllChildren($('#get-app-origin')); }
+  };
+  $('#get-app').classList.remove('hidden');
 }
 $('#login-toggle').onclick = e => { e.preventDefault(); loginMode = loginMode === 'signup' ? 'login' : 'signup'; showLogin(); };
 $('#login-form').onsubmit = async e => {

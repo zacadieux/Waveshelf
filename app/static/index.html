@@ -129,6 +129,17 @@
     <p id="login-error" class="error"></p>
     <a href="#" id="login-toggle" class="muted hidden">Create an account</a>
   </form>
+  <section id="get-app" class="get-app hidden" aria-labelledby="get-app-title">
+    <h2 id="get-app-title">Listen on your phone</h2>
+    <div id="get-app-android">
+      <a class="btn get-app-btn" href="/get-app" rel="noopener">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0-4.5-4.5M12 14l4.5-4.5M5 19h14"/></svg>Get the Android app</a>
+      <p class="muted">Open the download to install it. Your phone may ask you to allow installing apps from your browser first.</p>
+    </div>
+    <p id="get-app-ios" class="muted hidden">The app is for Android. On an iPhone or iPad, open this page in Safari, tap Share, then <b>Add to Home Screen</b>.</p>
+    <p class="muted get-app-addr">When the app asks for your server, enter
+      <span class="addr-row"><code id="get-app-origin"></code><button type="button" class="btn small" id="get-app-copy">Copy</button></span></p>
+  </section>
 </div>
 
 <div id="menu" class="menu hidden"></div>

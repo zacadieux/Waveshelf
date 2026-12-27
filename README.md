@@ -192,6 +192,8 @@ All configuration is done with environment variables.
 | `FLAG_FILE` | `/data/flagged-songs.txt` | Text file listing songs flagged for fixing |
 | `BACKUP_DAYS` | `1` | Back up the database every N days (`0` = off) |
 | `BACKUP_KEEP` | `7` | How many backups to keep |
+| `ANDROID_APP` | `true` | Show "Get the Android app" on the sign-in page. It downloads the newest Android release from GitHub and shows the server address to type into the app (iPhones get Add to Home Screen steps instead) |
+| `ANDROID_APP_URL` | (newest GitHub release) | Your own download link for that button instead |
 | `ALLOW_SIGNUP` | `true` | Let people ask for an account from the login page. New accounts can't sign in until an admin approves them in Settings → Users |
 | `COOKIE_SECURE` | `false` | Set to `true` when served over HTTPS |
 | `SESSION_DAYS` | `90` | How long a login lasts |
