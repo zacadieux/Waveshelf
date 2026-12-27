@@ -2243,7 +2243,7 @@ const views = {
       } catch (err) { results = `<p class="req-err">${esc(err.message)}</p>`; }
     }
     return `<h1 class="page">Request music</h1>
-      <p class="muted req-intro">Type an artist and an album or song. Waveshelf finds it on YouTube Music, downloads it into your library with its cover and details, and it shows up like the rest of your music.${S.me.is_admin ? '' : ' An admin approves requests first.'} Only request music you have the right to download.</p>
+      <p class="muted req-intro">Type an artist and an album or song. Waveshelf finds it on YouTube Music, downloads it into your library with its cover and details, and it shows up like the rest of your music.${S.me.is_admin || S.me.request_auto ? '' : ' An admin approves requests first.'} Only request music you have the right to download.</p>
       <form id="req-form" class="req-form"><input class="field" name="q" value="${esc(q)}" placeholder="Artist and album or song, e.g. “Joyner Lucas ADHD”" autocomplete="off" required>
         <select class="field" name="kind"><option value="album">Albums</option><option value="song" ${kind === 'song' ? 'selected' : ''}>Songs</option></select>
         <button class="btn primary">Search</button></form>
@@ -2496,9 +2496,9 @@ const views = {
         <div class="panel"><h3>Users</h3>
         <p class="muted">People can ask for an account from the sign-in page; they can't sign in until an admin approves them.
           ${!NATIVE && 'Notification' in window && Notification.permission !== 'granted' ? '<button class="btn small" id="notify-accounts">Notify me in this browser</button>' : ''}</p>
-        ${users.map(u => `<div class="user-row${u.approved ? '' : ' pending'}"><span>${esc(u.username)} ${u.is_admin ? '<span class="badge green">admin</span>' : ''}${u.approved ? '' : ' <span class="badge">waiting for approval</span>'}</span>
+        ${users.map(u => `<div class="user-row${u.approved ? '' : ' pending'}"><span>${esc(u.username)} ${u.is_admin ? '<span class="badge green">admin</span>' : ''}${!u.is_admin && u.request_auto ? ' <span class="badge">requests without approval</span>' : ''}${u.approved ? '' : ' <span class="badge">waiting for approval</span>'}</span>
           ${u.id === S.me.id ? '<span class="muted">you</span>' : u.approved
-            ? `<button class="btn small" data-usermenu="${u.id}" data-name="${esc(u.username)}" data-admin="${u.is_admin ? 1 : 0}">Manage</button>`
+            ? `<button class="btn small" data-usermenu="${u.id}" data-name="${esc(u.username)}" data-admin="${u.is_admin ? 1 : 0}" data-reqauto="${u.request_auto ? 1 : 0}">Manage</button>`
             : `<span class="user-acts"><button class="btn small primary" data-approve="${u.id}" data-name="${esc(u.username)}">Approve</button><button class="btn small" data-deny="${u.id}" data-name="${esc(u.username)}">Decline</button></span>`}</div>`).join('')}
         <form id="user-form" class="form-row" style="margin-top:14px"><input class="field" name="username" placeholder="Username" required>
           <input class="field" name="password" type="password" placeholder="Password (6+ chars)" required minlength="6">
@@ -3031,9 +3031,14 @@ function wireSettings() {
     await api('/admin/users/' + b.dataset.deny, { method: 'DELETE' }); S.me.pending_users = Math.max(0, (S.me.pending_users || 1) - 1); syncPendingDot(); route();
   });
   $$('[data-usermenu]').forEach(b => b.onclick = () => {
-    const { usermenu: id, name } = b.dataset, admin = b.dataset.admin === '1', r = b.getBoundingClientRect();
+    const { usermenu: id, name } = b.dataset, admin = b.dataset.admin === '1', reqAuto = b.dataset.reqauto === '1';
+    const r = b.getBoundingClientRect();
     showMenu(r.left, r.bottom + 4, [
       { label: 'Set a new password…', fn: () => newPasswordModal(id, name) },
+      ...(admin || !S.me.requests ? [] : [{ label: reqAuto ? 'Requests need approval again' : 'Let requests skip approval', fn: async () => {
+        await api('/admin/users/' + id, { method: 'PATCH', body: { request_auto: !reqAuto } });
+        toast(reqAuto ? `${name}'s requests need your approval again` : `${name}'s requests download right away now`); route();
+      } }]),
       { label: admin ? 'Remove admin rights' : 'Make admin', fn: async () => {
         if (!admin && !await confirmModal(`Make ${name} an admin?`, 'Admins can approve accounts and requests, manage users, scan and edit the library.', 'Make admin')) return;
         await api('/admin/users/' + id, { method: 'PATCH', body: { is_admin: !admin } });

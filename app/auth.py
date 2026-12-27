@@ -68,7 +68,7 @@ def user_from_request(request: Request):
     min_created = int(time.time()) - config.SESSION_DAYS * 86400
     with db.session() as conn:
         row = conn.execute(
-            "SELECT u.id, u.username, u.is_admin FROM sessions s JOIN users u ON u.id=s.user_id "
+            "SELECT u.id, u.username, u.is_admin, u.request_auto FROM sessions s JOIN users u ON u.id=s.user_id "
             "WHERE s.token=? AND s.created>? AND u.approved=1", (token, min_created)).fetchone()
     user = dict(row) if row else None
     if len(_cache) > 5000:

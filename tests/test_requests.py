@@ -97,3 +97,27 @@ def test_read_only_music_folder_falls_back_then_moves_in(client, monkeypatch):
     assert music_requests.move_earlier_downloads() == 1
     assert os.path.exists(os.path.join(config.MUSIC_DIRS[0], "Gale Harbor", "Lighthouse", "01 Beacon.m4a"))
     assert not os.path.exists(folder)
+
+
+def test_admin_can_let_someone_request_without_approval(client, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import music_requests
+    from app.main import app
+    monkeypatch.setattr(music_requests, "start", lambda: None)  # keep requests where they are
+    client.post("/api/admin/users", json={"username": "trusted", "password": "trust1234"})
+    them = TestClient(app)
+    them.post("/api/login", json={"username": "trusted", "password": "trust1234"})
+    uid = them.get("/api/me").json()["id"]
+    first = them.post("/api/requests", json={"kind": "song", "source_id": "vidWaiting01", "title": "A"}).json()
+    assert first["status"] == "waiting" and them.get("/api/requests").json()["need_approval"]
+    assert them.patch(f"/api/admin/users/{uid}", json={"request_auto": True}).status_code == 403  # not their call
+    assert client.patch(f"/api/admin/users/{uid}", json={"request_auto": True}).status_code == 200
+    assert next(u for u in client.get("/api/admin/users").json() if u["id"] == uid)["request_auto"]
+    assert music_requests.get(first["id"])["status"] == "queued"           # what was waiting goes ahead
+    second = them.post("/api/requests", json={"kind": "song", "source_id": "vidStraight1", "title": "B"}).json()
+    assert second["status"] == "queued" and not them.get("/api/requests").json()["need_approval"]
+    assert them.get("/api/me").json()["request_auto"]
+    client.patch(f"/api/admin/users/{uid}", json={"request_auto": False})
+    third = them.post("/api/requests", json={"kind": "song", "source_id": "vidWaitAgn1", "title": "C"}).json()
+    assert third["status"] == "waiting"

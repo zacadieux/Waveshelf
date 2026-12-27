@@ -243,12 +243,17 @@ def hide_suggestion(user: dict, browse_id: str) -> None:
 
 
 # ------------------------------------------------------------------ the queue
+def needs_approval(user: dict) -> bool:
+    """Admins, and people an admin lets request without approval, skip the wait."""
+    return config.REQUESTS_NEED_APPROVAL and not user.get("is_admin") and not user.get("request_auto")
+
+
 def create(user: dict, item: dict) -> dict:
     kind = "song" if item.get("kind") == "song" else "album"
     sid = str(item.get("source_id") or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", sid):
         raise ValueError("That result can't be requested.")
-    status = "queued" if user["is_admin"] or not config.REQUESTS_NEED_APPROVAL else "waiting"
+    status = "waiting" if needs_approval(user) else "queued"
     with db.session() as conn:
         same = conn.execute(f"SELECT id, status FROM music_requests WHERE source_id=? AND status IN ({','.join('?' * len(ACTIVE))}, 'done')",
                             (sid, *ACTIVE)).fetchone()

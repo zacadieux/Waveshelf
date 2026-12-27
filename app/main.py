@@ -676,7 +676,7 @@ def requests_search(q: str, kind: str = "album", user=Depends(current_user)):
 @app.get("/api/requests")
 def requests_list(user=Depends(current_user)):
     _requests_on()
-    out = {"items": music_requests.listing(user), "need_approval": config.REQUESTS_NEED_APPROVAL and not user["is_admin"]}
+    out = {"items": music_requests.listing(user), "need_approval": music_requests.needs_approval(user)}
     if user["is_admin"]:
         out["saving_to"] = music_requests.where()
     return out
@@ -735,7 +735,7 @@ def requests_deny(rid: int, user=Depends(admin_user)):
 def requests_retry(rid: int, user=Depends(current_user)):
     r = _own_request(rid, user)
     if r["status"] == "failed":
-        music_requests.set_status(rid, "queued" if user["is_admin"] or not config.REQUESTS_NEED_APPROVAL else "waiting")
+        music_requests.set_status(rid, "waiting" if music_requests.needs_approval(user) else "queued")
     return music_requests.get(rid)
 
 
@@ -1503,7 +1503,7 @@ def download_backup(name: str, user=Depends(admin_user)):
 @app.get("/api/admin/users")
 def admin_users(user=Depends(admin_user)):
     with db.session() as conn:
-        return rows(conn.execute("SELECT id, username, is_admin, created, approved FROM users ORDER BY approved, id"))
+        return rows(conn.execute("SELECT id, username, is_admin, created, approved, request_auto FROM users ORDER BY approved, id"))
 
 
 @app.post("/api/admin/users")
@@ -1536,11 +1536,13 @@ def admin_approve_user(uid: int, user=Depends(admin_user)):
 class UserChange(BaseModel):
     password: str | None = None
     is_admin: bool | None = None
+    request_auto: bool | None = None  # their music requests download without waiting for approval
 
 
 @app.patch("/api/admin/users/{uid}")
 def admin_change_user(uid: int, body: UserChange, user=Depends(admin_user)):
-    """Set a new password for someone who forgot theirs, or make someone an admin (or not)."""
+    """Set a new password for someone who forgot theirs, make someone an admin (or not), or let their music
+    requests download without approval."""
     with db.session() as conn:
         if not conn.execute("SELECT 1 FROM users WHERE id=?", (uid,)).fetchone():
             raise HTTPException(404, "No such user")
@@ -1553,6 +1555,11 @@ def admin_change_user(uid: int, body: UserChange, user=Depends(admin_user)):
             if uid == user["id"] and not body.is_admin:
                 raise HTTPException(400, "You can't remove your own admin rights")
             conn.execute("UPDATE users SET is_admin=?, approved=1 WHERE id=?", (int(body.is_admin), uid))
+        if body.request_auto is not None:
+            conn.execute("UPDATE users SET request_auto=? WHERE id=?", (int(body.request_auto), uid))
+            if body.request_auto:  # what they already asked for goes ahead too
+                conn.execute("UPDATE music_requests SET status='queued' WHERE user_id=? AND status='waiting'", (uid,))
+                music_requests.start()
     auth.forget()
     return {"ok": True}
 

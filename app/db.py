@@ -46,6 +46,8 @@ TRACK_COLUMNS = [
     ("tag_mb_album_id", "TEXT"), ("tag_mb_track_id", "TEXT"), ("album_from_folder", "INTEGER DEFAULT 0"),
     ("mb_recording_id", "TEXT"), ("mb_status", "TEXT"), ("artist_credit", "TEXT"),
 ]
+USER_COLUMNS = [("approved", "INTEGER NOT NULL DEFAULT 1"),
+                ("request_auto", "INTEGER NOT NULL DEFAULT 0")]  # their music requests skip approval
 ALBUM_COLUMNS = [("gaps_checked", "INTEGER")]
 PODCAST_COLUMNS = [("kind", "TEXT DEFAULT 'rss'"), ("directory_id", "TEXT")]
 SUBSCRIPTION_COLUMNS = [("auto_download", "INTEGER NOT NULL DEFAULT 0")]
@@ -397,7 +399,7 @@ def init() -> None:
         conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
         _migrate_v1(conn)
     conn.executescript(SCHEMA)
-    for table, cols in (("users", [("approved", "INTEGER NOT NULL DEFAULT 1")]), ("artists", ARTIST_COLUMNS), ("tracks", TRACK_COLUMNS), ("albums", ALBUM_COLUMNS), ("podcasts", PODCAST_COLUMNS),
+    for table, cols in (("users", USER_COLUMNS), ("artists", ARTIST_COLUMNS), ("tracks", TRACK_COLUMNS), ("albums", ALBUM_COLUMNS), ("podcasts", PODCAST_COLUMNS),
                         ("subscriptions", SUBSCRIPTION_COLUMNS), ("episodes", EPISODE_COLUMNS)):  # columns added in later versions
         have = _columns(conn, table)
         for col, typ in cols:
