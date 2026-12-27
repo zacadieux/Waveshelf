@@ -84,6 +84,44 @@ async def lifespan(_app):
     task.cancel()
 
 
+def _install_fast_json():
+    """FastAPI runs every response through jsonable_encoder, which copies each dict and checks every value's
+    type the slow way: two thirds of the time for a list of 5,000 songs. Waveshelf's responses are almost all
+    plain JSON already (rows from the database), so check that quickly and skip the copy; anything else
+    (models, dates, sets) still goes the normal way."""
+    import fastapi.routing as routing
+    from fastapi.encoders import jsonable_encoder as slow
+    scalars = (str, int, float, bool, type(None))
+
+    def plain(obj) -> bool:
+        stack = [obj]
+        while stack:
+            o = stack.pop()
+            t = type(o)
+            if t in scalars:
+                continue
+            if t is dict:
+                for k, v in o.items():
+                    if type(k) is not str:
+                        return False
+                    if type(v) not in scalars:
+                        stack.append(v)
+            elif t is list or t is tuple:
+                stack.extend(o)
+            else:
+                return False
+        return True
+
+    def fast(obj, *args, **kwargs):
+        if not args and not kwargs and plain(obj):
+            return obj
+        return slow(obj, *args, **kwargs)
+
+    if getattr(routing, "jsonable_encoder", None) is slow:
+        routing.jsonable_encoder = fast
+
+
+_install_fast_json()
 app = FastAPI(title=config.APP_NAME, lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
 
 
@@ -1636,49 +1674,62 @@ def get_mix(key: str, user=Depends(current_user)):
 @app.get("/api/stats")
 def listening_stats(days: int = 28, tz: int = 0, user=Depends(current_user)):
     """Your listening over the last `days` days (0 = all time). tz = the browser's UTC offset in minutes
-    (JavaScript's getTimezoneOffset), so hours and weekdays are your local ones."""
+    (JavaScript's getTimezoneOffset), so hours and weekdays are your local ones.
+    Two passes over the play history: plays per song (everything "top" comes from that), and plays per
+    local day and hour (the clock, weekday and active-day numbers)."""
     uid = user["id"]
     since = int(time.time()) - days * 86400 if days > 0 else 0
     shift = -int(tz) * 60  # seconds to add to UTC to get local time
     with db.session() as conn:
-        base = "FROM plays p JOIN tracks t ON t.id = p.track_id WHERE p.user_id=? AND p.played_at>=?"
-        totals = conn.execute(f"SELECT COUNT(*), COALESCE(SUM(t.duration), 0), COUNT(DISTINCT p.track_id), "
-                              f"COUNT(DISTINCT t.artist_id), MIN(p.played_at), COUNT(DISTINCT date(p.played_at + ?, 'unixepoch')) "
-                              f"{base}", (shift, uid, since)).fetchone()
-        top_tracks = rows(conn.execute(
-            TRACK_SQL + " JOIN (SELECT track_id, COUNT(*) n FROM plays WHERE user_id=? AND played_at>=? GROUP BY track_id "
-            "ORDER BY n DESC LIMIT 10) p ON p.track_id = t.id ORDER BY p.n DESC", (uid, uid, since)))
-        counts = dict(conn.execute("SELECT track_id, COUNT(*) FROM plays WHERE user_id=? AND played_at>=? GROUP BY track_id "
-                                   "ORDER BY 2 DESC LIMIT 10", (uid, since)).fetchall())
-        for t in top_tracks:
-            t["plays"] = counts.get(t["id"], 0)
-        top_artists = rows(conn.execute(
-            f"""SELECT a.id, a.name, COUNT(*) AS plays, COALESCE(SUM(t.duration), 0) AS seconds
-                {base.replace("JOIN tracks t ON t.id = p.track_id", "JOIN tracks t ON t.id = p.track_id JOIN artists a ON a.id = t.artist_id")}
-                AND a.name NOT IN ('Unknown Artist', 'Various Artists')
-                GROUP BY a.id ORDER BY plays DESC LIMIT 10""", (uid, since)))
-        top_albums = rows(conn.execute(
-            """SELECT al.id, al.title, al.year, a.name AS artist, COUNT(*) AS plays
-                FROM plays p JOIN tracks t ON t.id = p.track_id JOIN albums al ON al.id = t.album_id
-                JOIN artists a ON a.id = al.artist_id WHERE p.user_id=? AND p.played_at>=?
-                GROUP BY al.id ORDER BY plays DESC LIMIT 10""", (uid, since)))
-        hours = [0] * 24
-        for h, n in conn.execute(f"SELECT ((p.played_at + ?) % 86400) / 3600, COUNT(*) {base} GROUP BY 1", (shift, uid, since)):
-            hours[int(h) % 24] = n
-        weekdays = [0] * 7  # Sunday first
-        for d, n in conn.execute(f"SELECT CAST(strftime('%w', p.played_at + ?, 'unixepoch') AS INTEGER), COUNT(*) {base} GROUP BY 1",
-                                 (shift, uid, since)):
-            weekdays[int(d)] = n
-        genres = rows(conn.execute(
-            """SELECT COALESCE(NULLIF(t.genre, ''), al.genre) AS genre, COUNT(*) AS plays
-                FROM plays p JOIN tracks t ON t.id = p.track_id JOIN albums al ON al.id = t.album_id
-                WHERE p.user_id=? AND p.played_at>=? AND COALESCE(NULLIF(t.genre, ''), al.genre) IS NOT NULL
-                GROUP BY 1 ORDER BY plays DESC LIMIT 6""", (uid, since)))
+        per_song = conn.execute(
+            """WITH pc AS (SELECT track_id, COUNT(*) AS n FROM plays WHERE user_id=? AND played_at>=? GROUP BY track_id)
+               SELECT pc.track_id, pc.n, t.duration, a.id AS artist_id, a.name AS artist, al.id AS album_id, al.title,
+                      al.year, aa.name AS album_artist, COALESCE(NULLIF(t.genre, ''), al.genre) AS genre
+               FROM pc JOIN tracks t ON t.id = pc.track_id JOIN artists a ON a.id = t.artist_id
+               JOIN albums al ON al.id = t.album_id JOIN artists aa ON aa.id = al.artist_id""", (uid, since)).fetchall()
+        clock = conn.execute(
+            "SELECT (played_at + ?) / 86400 AS day, ((played_at + ?) % 86400) / 3600 AS hour, COUNT(*), MIN(played_at) "
+            "FROM plays WHERE user_id=? AND played_at>=? GROUP BY day, hour",
+            (shift, shift, uid, since)).fetchall()
+        top_ids = [r["track_id"] for r in sorted(per_song, key=lambda r: (-r["n"], r["track_id"]))[:10]]
+        top_tracks = rows(conn.execute(TRACK_SQL + f" WHERE t.id IN ({','.join('?' * len(top_ids))})",
+                                       (uid, *top_ids))) if top_ids else []
         episodes = conn.execute("SELECT COUNT(*), COALESCE(SUM(e.duration), 0) FROM episode_progress ep JOIN episodes e "
                                 "ON e.id = ep.episode_id WHERE ep.user_id=? AND ep.completed=1 AND ep.updated>=?",
                                 (uid, since)).fetchone()
-    return {"days": days, "plays": totals[0], "seconds": totals[1], "songs": totals[2], "artists": totals[3],
-            "first_play": totals[4], "active_days": totals[5], "top_tracks": top_tracks, "top_artists": top_artists,
+    plays = {r["track_id"]: r["n"] for r in per_song}
+    top_tracks.sort(key=lambda t: (-plays[t["id"]], t["id"]))
+    for t in top_tracks:
+        t["plays"] = plays[t["id"]]
+
+    def top(key, make, limit=10, skip=()):
+        groups: dict = {}
+        for r in per_song:
+            k = r[key]
+            if k is None or (skip and r["artist"] in skip):
+                continue
+            g = groups.get(k)
+            if g is None:
+                g = groups[k] = make(r)
+            g["plays"] += r["n"]
+            if "seconds" in g:
+                g["seconds"] += (r["duration"] or 0) * r["n"]
+        return sorted(groups.values(), key=lambda g: -g["plays"])[:limit]
+
+    top_artists = top("artist_id", lambda r: {"id": r["artist_id"], "name": r["artist"], "plays": 0, "seconds": 0},
+                      skip=("Unknown Artist", "Various Artists"))
+    top_albums = top("album_id", lambda r: {"id": r["album_id"], "title": r["title"], "year": r["year"],
+                                            "artist": r["album_artist"], "plays": 0})
+    genres = top("genre", lambda r: {"genre": r["genre"], "plays": 0}, limit=6)
+    hours, weekdays, active = [0] * 24, [0] * 7, set()  # weekdays: Sunday first
+    for day, hour, n, _first in clock:
+        hours[int(hour) % 24] += n
+        weekdays[(int(day) + 4) % 7] += n  # 1 Jan 1970 was a Thursday
+        active.add(day)
+    return {"days": days, "plays": sum(plays.values()),
+            "seconds": sum((r["duration"] or 0) * r["n"] for r in per_song), "songs": len(per_song),
+            "artists": len({r["artist_id"] for r in per_song}), "first_play": min((c[3] for c in clock), default=None),
+            "active_days": len(active), "top_tracks": top_tracks, "top_artists": top_artists,
             "top_albums": top_albums, "hours": hours, "weekdays": weekdays, "genres": genres,
             "episodes_finished": episodes[0], "episode_seconds": episodes[1]}
 

@@ -38,8 +38,8 @@ def init(conn):
 def is_synced(text: str | None) -> bool:
     if not text:
         return False
-    lines = [l for l in text.splitlines() if l.strip()]
-    return bool(lines) and sum(1 for l in lines if TIMESTAMP.match(l)) >= max(2, len(lines) // 2)
+    lines = [line for line in text.splitlines() if line.strip()]
+    return bool(lines) and sum(1 for line in lines if TIMESTAMP.match(line)) >= max(2, len(lines) // 2)
 
 
 def _split(text: str | None) -> tuple[str | None, str | None]:
@@ -48,8 +48,8 @@ def _split(text: str | None) -> tuple[str | None, str | None]:
         return None, None
     text = text.replace("\r\n", "\n").strip()
     if is_synced(text):
-        plain = "\n".join(TIMESTAMP.sub("", l).strip() for l in text.splitlines()
-                          if not re.match(r"^\s*\[[a-z]+:", l, re.I))  # drop [ar:...] style headers
+        plain = "\n".join(TIMESTAMP.sub("", line).strip() for line in text.splitlines()
+                          if not re.match(r"^\s*\[[a-z]+:", line, re.I))  # drop [ar:...] style headers
         return text, plain.strip() or None
     return None, text
 

@@ -1618,7 +1618,7 @@ function stopPreview() {
 }
 preview.addEventListener('ended', stopPreview);
 async function openRelease(id) {
-  const r = (S.releases || []).find(x => x.id == id);
+  const r = (S.releases || []).find(x => String(x.id) === String(id));
   if (!r) return;
   openModal(`<div class="rel-modal"><img class="rel-cover" src="${esc(r.cover_url || '/static/fallback.svg')}" alt="">
     <div><h3>${esc(r.title)}</h3><p class="muted"><a href="#/artist/${r.artist_id}"><u>${esc(r.artist)}</u></a> · ${REL_TYPE[r.release_type] || 'Album'} · ${relDate(r.release_date)}</p></div></div>
@@ -1795,7 +1795,7 @@ document.addEventListener('click', async e => {
       if (a === 'ep-mark') {
         const done = act.dataset.done !== '1';
         await api(`/episodes/${act.dataset.id}/progress`, { method: 'PUT', body: { position: 0, completed: done } });
-        P.queue.forEach(x => { if (x.type === 'episode' && x.id == act.dataset.id) { x.completed = done; x.position = 0; } });
+        P.queue.forEach(x => { if (x.type === 'episode' && String(x.id) === act.dataset.id) { x.completed = done; x.position = 0; } });
         return route();
       }
       if (a === 'close-queue') { $('#queue-panel').classList.add('hidden'); $('#btn-queue').classList.remove('on'); return; }

@@ -81,7 +81,7 @@ def _merge_albums(conn) -> int:
     groups: dict[tuple, list] = {}
     for a in conn.execute("SELECT id, title, artist_id, cover_path, mb_release_id FROM albums").fetchall():
         groups.setdefault((a["artist_id"], db.fold(a["title"])), []).append(dict(a))
-    for (artist_id, key), albums in groups.items():
+    for (_artist, key), albums in groups.items():
         if len(albums) < 2 or not key:
             continue
         if len({a["mb_release_id"] for a in albums if a["mb_release_id"]}) > 1:

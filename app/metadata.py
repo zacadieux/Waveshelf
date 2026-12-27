@@ -612,12 +612,6 @@ def song_readings(track: dict) -> list[tuple[str, str | None]]:
     return out
 
 
-def guess_song(track: dict):
-    """Most likely (title, credit) for a file."""
-    readings = song_readings(track)
-    return readings[0] if readings else (os.path.splitext(os.path.basename(track["path"]))[0], None)
-
-
 def _artist_queries(credit: str | None) -> list[str]:
     """Search with the lead credit first ('Joyner Lucas & Lil Baby'), then just the main artist."""
     out = []
@@ -641,7 +635,7 @@ def acoustid_recording(path: str, duration) -> str | None:
     if not (config.ACOUSTID_API_KEY and FPCALC):
         return None
     try:
-        out = subprocess.run([FPCALC, "-json", "-length", "120", path], capture_output=True, timeout=60, text=True)
+        out = subprocess.run([FPCALC, "-json", "-length", "120", path], capture_output=True, timeout=60, text=True, check=False)
         fp = json.loads(out.stdout)
     except Exception as exc:
         log.debug("fpcalc failed for %s: %s", path, exc)

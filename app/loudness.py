@@ -80,7 +80,7 @@ def measure(path: str) -> float | None:
     if NICE:
         cmd = [NICE, "-n", "19"] + cmd
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=600).stderr
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False).stderr
     except (subprocess.TimeoutExpired, OSError) as exc:
         log.info("Loudness measurement failed for %s: %s", path, exc)
         return None

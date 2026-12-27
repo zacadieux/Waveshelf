@@ -304,10 +304,3 @@ def get_album(release_id: str):
     raw = release_id.split(":", 1)[1]
     return {"deezer": deezer_album, "itunes": itunes_album, "youtube": youtube_album}[src](raw)
 
-
-def web_url(release_id: str | None) -> str | None:
-    if not release_id:
-        return None
-    src, raw = source_of(release_id), release_id.split(":", 1)[-1]
-    return {"musicbrainz": f"https://musicbrainz.org/release/{release_id}", "deezer": f"https://www.deezer.com/album/{raw}",
-            "itunes": f"https://music.apple.com/album/{raw}", "youtube": f"https://music.youtube.com/browse/{raw}"}[src]

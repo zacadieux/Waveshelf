@@ -207,7 +207,6 @@ def _album_id(conn, title: str, album_artist: str, artist_id: int, year, cache: 
     return aid
 
 
-TAG_FIELDS = ("title", "artist", "album", "albumartist")
 
 
 def _process_dir(conn, directory, files, existing, caches, full, root=None):
@@ -281,7 +280,7 @@ def _process_dir(conn, directory, files, existing, caches, full, root=None):
                 conn.execute("UPDATE tracks SET title=?,artist_id=?,album_id=?,track_no=?,disc_no=?,genre=?,year=?,"
                              "artist_credit=?,mb_recording_id=NULL,"
                              "mb_status=CASE WHEN ? THEN NULL ELSE mb_status END WHERE id=?",
-                             display + (m["credit"], int(retagged or not old["mb_recording_id"] and old["album_id"] != album_id),
+                             display + (m["credit"], int(retagged or (not old["mb_recording_id"] and old["album_id"] != album_id)),
                                         ex["id"]))
                 if retagged or old["album_id"] != album_id:
                     conn.execute("UPDATE albums SET mb_status=NULL WHERE id=? AND COALESCE(mb_status,'') "
