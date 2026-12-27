@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import artists as artist_merge, auth, backup, config, db, dedupe, edits, flags, images, loudness, lyrics, mixes, releases, metadata, music_requests, playlist_files, podcast_recs, podcast_sources, podcasts, scanner, scrobble, smart
+from . import artists as artist_merge, auth, backup, config, db, dedupe, edits, flags, images, loudness, lyrics, mixes, releases, metadata, music_requests, playlist_files, podcast_recs, podcast_sources, podcasts, ratelimit, scanner, scrobble, smart
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("waveshelf")
@@ -1976,8 +1976,11 @@ def _android_apk_url() -> str | None:
     if _app_link["url"] and time.time() - _app_link["at"] < 3600:
         return _app_link["url"]
     try:
+        ratelimit.acquire("api.github.com", max_wait=5)
         r = httpx.get(f"https://api.github.com/repos/{config.APP_REPO}/releases", params={"per_page": 20},
                       headers={"Accept": "application/vnd.github+json", "User-Agent": "Waveshelf"}, timeout=10)
+        if ratelimit.is_slow_down("api.github.com", r.status_code):
+            ratelimit.slowed_down("api.github.com", None, f"HTTP {r.status_code}")
         r.raise_for_status()
         for rel in r.json():
             if rel.get("draft") or rel.get("prerelease") or not str(rel.get("tag_name", "")).startswith("android-v"):
@@ -1986,7 +1989,7 @@ def _android_apk_url() -> str | None:
             if apk:
                 _app_link.update(url=apk, at=time.time(), version=rel["tag_name"].removeprefix("android-v"))
                 return apk
-    except (httpx.HTTPError, ValueError) as exc:
+    except (httpx.HTTPError, ValueError, ratelimit.Busy) as exc:
         log.info("Couldn't look up the newest Android app: %s", exc)
     return _app_link["url"]  # last known, if any
 

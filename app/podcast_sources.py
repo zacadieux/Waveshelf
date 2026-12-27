@@ -242,13 +242,60 @@ def _youtube_page_info(url: str) -> dict:
     return {"channel_id": cid, "title": html_lib.unescape(title) if title else None, "image_url": meta("og:image")}
 
 
+_PUSHBACK = ("429", "too many requests", "not a bot", "not a robot", "sign in to confirm", "rate-limit",
+             "rate limit", "http error 403", "unusual traffic")
+
+
+def youtube_pushback(exc: Exception) -> float | None:
+    """YouTube refused because of how much we've asked (rate limit or bot check): rest YouTube, for
+    lookups and downloads alike, and say for how long. None if it was some other problem."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", str(exc)).lower()
+    if not any(p in text for p in _PUSHBACK):
+        return None
+    why = "asked us to slow down or prove we're not a bot"
+    rest = ratelimit.slowed_down("www.youtube.com", None, why)
+    ratelimit.slowed_down("download:www.youtube.com", None, why)
+    log.warning("YouTube %s; resting it for %s", why, ratelimit.fmt_wait(rest))
+    return rest
+
+
+class _YDL:
+    """yt-dlp, paced: YouTube pushing back rests it (see youtube_pushback) and raises ratelimit.Busy,
+    so callers put the work back in line instead of carrying on."""
+
+    def __init__(self, y):
+        self.y = y
+
+    def __enter__(self):
+        self.y.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self.y.__exit__(*exc)
+
+    def extract_info(self, *args, **kwargs):
+        try:
+            info = self.y.extract_info(*args, **kwargs)
+        except Exception as exc:
+            rest = youtube_pushback(exc)
+            if rest is not None:
+                raise ratelimit.Busy("www.youtube.com", rest, "resting after YouTube asked us to slow down") from exc
+            raise
+        ratelimit.ok("www.youtube.com")
+        return info
+
+    def prepare_filename(self, info):
+        return self.y.prepare_filename(info)
+
+
 def _ytdlp(opts: dict):
     import yt_dlp
     ratelimit.acquire("www.youtube.com", max_wait=60)
-    base = {"quiet": True, "no_warnings": True, "noprogress": True, "socket_timeout": 30}
+    base = {"quiet": True, "no_warnings": True, "noprogress": True, "socket_timeout": 30,
+            "sleep_interval_requests": 1}  # yt-dlp makes several requests per video: space those out too
     if config.YOUTUBE_COOKIES and os.path.exists(config.YOUTUBE_COOKIES):
         base["cookiefile"] = config.YOUTUBE_COOKIES
-    return yt_dlp.YoutubeDL({**base, **opts})
+    return _YDL(yt_dlp.YoutubeDL({**base, **opts}))
 
 
 def explain_youtube_error(exc: Exception) -> str:
@@ -333,7 +380,7 @@ def youtube_audio(video_id: str, fresh: bool = False) -> dict:
 def youtube_download(video_id: str, dest_without_ext: str, kbps: int = 0) -> str:
     """Save a video's audio as a file; returns its path. kbps caps the download speed (KB/s)."""
     opts = {"format": "bestaudio[ext=m4a]/bestaudio/best", "noplaylist": True,
-            "outtmpl": dest_without_ext + ".%(ext)s", "sleep_interval_requests": 1, "retries": 3}
+            "outtmpl": dest_without_ext + ".%(ext)s", "retries": 3}
     if kbps:
         opts["ratelimit"] = kbps * 1024
     with _ytdlp(opts) as y:

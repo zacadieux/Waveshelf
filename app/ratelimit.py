@@ -30,13 +30,14 @@ LIMITS = {
     "api.acoustid.org": (0.34, 1500, "AcoustID"),            # allows 3 per second
     "api.podcastindex.org": (0.5, 1500, "Podcast Index"),
     "lrclib.net": (1.0, 900, "LRCLIB lyrics"),
-    "api.listenbrainz.org": (0.5, 1500, "ListenBrainz"),     # its limit is ~30 per 10 s per token               # allows ~90 a minute for identified apps
+    "api.listenbrainz.org": (0.5, 1500, "ListenBrainz"),     # its limit is ~30 per 10 s per token
+    "api.github.com": (5.0, 40, "GitHub"),                   # 60 an hour without an account; only the app link uses it
 }
-DEFAULT = (0.25, 3600, None)
+DEFAULT = (1.0, 1800, None)  # anything else (podcast feed hosts, chapter files): one a second at most
 DOWNLOAD = (5.0, 60)  # podcast episode downloads, per host: one every 5 s at most, 60 an hour
 PACES = {"gentle": (2.0, 0.5), "normal": (1.0, 1.0), "fast": (0.6, 1.5)}  # gap x, hourly cap x
 SLOW_DOWN = {429, 503}
-SLOW_DOWN_FORBIDDEN = ("itunes.apple.com", "youtube.com")  # these answer 403 when they want you to back off
+SLOW_DOWN_FORBIDDEN = ("itunes.apple.com", "youtube.com", "api.github.com")  # these answer 403 when they want you to back off
 
 
 class Busy(Exception):

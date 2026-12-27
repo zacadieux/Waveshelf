@@ -6,6 +6,8 @@ import app.main as m
 
 
 class _R:
+    status_code = 200
+
     def __init__(self, data): self.data = data
     def raise_for_status(self): pass
     def json(self): return self.data

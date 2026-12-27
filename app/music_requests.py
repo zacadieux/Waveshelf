@@ -562,9 +562,11 @@ def _worker():
             _progress(r["id"], status="done", finished=int(time.time()))
             _scan_soon()
         except ratelimit.Busy as exc:
+            # YouTube is resting (it pushed back, or we're at our hourly limit): back in line; songs already
+            # downloaded stay, and the request carries on from there once YouTube is ready again
             log.info("Request %s waits: %s", r["id"], exc)
-            _progress(r["id"], status="queued", error="Waiting: YouTube asked us to slow down.")
-            time.sleep(120)
+            _progress(r["id"], status="queued", error=f"Waiting: {exc}. It carries on by itself.")
+            time.sleep(max(120, min(getattr(exc, "wait", 120), 1800)))
         except Exception as exc:
             from .podcast_sources import explain_youtube_error
             msg = explain_youtube_error(exc) if "yt_dlp" in type(exc).__module__ else str(exc)
