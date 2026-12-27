@@ -66,7 +66,7 @@ const NEEDS_TRANSCODE = new Set(['wma', 'aif', 'aiff', 'ape', 'wv', 'alac']);
 const trackItem = t => ({
   type: 'track', id: t.id, title: t.title, sub: t.artist, artist_id: t.artist_id, album_id: t.album_id,
   album: t.album, duration: t.duration, format: t.format, liked: !!t.liked, cover: `/api/covers/album/${t.album_id}`,
-  lufs: t.lufs ?? null,
+  lufs: t.lufs ?? null, lead: t.lead_trim || 0, tail: t.tail_trim || 0,
 });
 const episodeItem = e => ({
   type: 'episode', id: e.id, title: e.title, sub: e.podcast_title, podcast_id: e.podcast_id, duration: e.duration,
@@ -103,7 +103,7 @@ class NativeAudio {
   set src(url) {
     this._src = url ? new URL(url, location.href).href : '';
     this._st = { pos: 0, dur: NaN, paused: true, at: performance.now() };
-    if (this._src) NATIVE.load(JSON.stringify({ url: this._src, meta: nativeMeta(cur()), next: nativeNext(), volume: volumeFor(cur()) }));
+    if (this._src) NATIVE.load(JSON.stringify({ url: this._src, meta: nativeMeta(cur()), next: nativeNext(), volume: volumeFor(cur()), clip: nativeClip(cur()) }));
     else NATIVE.stop();
   }
   play() { this._st.paused = false; this._st.at = performance.now(); NATIVE.play(); return Promise.resolve(); }
@@ -131,17 +131,124 @@ function nativeMeta(it) {
 function nextForHint() {
   if (P.repeat === 'one') return cur();
   if (P.idx < P.queue.length - 1) return P.queue[P.idx + 1];
-  if (P.repeat === 'all' && P.queue.length) return P.queue[0];
+  if (canWrap()) return P.queue[0];
   return null;
 }
+// With repeat on (the default), a list starts over when it's done. Podcast episodes don't loop.
+const canWrap = () => P.repeat === 'all' && P.queue.length > 0 && P.queue[0].type === 'track';
 function nativeNext() {
   const n = nextForHint();
   if (!n || n.type === 'episode') return null; // episodes resume where you left off, so the page loads them itself
   if (S.sleep?.mode === 'end') return null; // the sleep timer stops after this song
-  return { url: new URL(urlFor(n), location.href).href, meta: nativeMeta(n), volume: volumeFor(n) };
+  return { url: new URL(urlFor(n), location.href).href, meta: nativeMeta(n), volume: volumeFor(n), clip: nativeClip(n) };
 }
 
-const audio = NATIVE ? new NativeAudio() : new Audio();
+// In a browser, two <audio> elements take turns: while one plays, the next song loads in the other, so
+// songs follow each other without a gap or blend into each other (Settings → Song changes).
+const AUDIO_EVENTS = ['timeupdate', 'ended', 'error', 'play', 'pause', 'playing', 'loadedmetadata', 'durationchange',
+  'waiting', 'canplay', 'seeked', 'emptied', 'loadeddata', 'stalled', 'ratechange'];
+class DualAudio {
+  constructor() {
+    this.els = [new Audio(), new Audio()]; this.i = 0; this._on = {}; this._vol = 1; this._muted = false; this._rate = 1;
+    this.prepared = null; this._fade = null;
+    for (const el of this.els) {
+      el.preload = 'auto';
+      for (const type of AUDIO_EVENTS) el.addEventListener(type, () => { if (el === this.cur) this._emit(type); });
+    }
+  }
+  get cur() { return this.els[this.i]; }
+  get idle() { return this.els[1 - this.i]; }
+  get elements() { return this.els; }
+  _emit(type) {
+    for (const l of (this._on[type] || []).slice()) {
+      if (l.once) this.removeEventListener(type, l.fn);
+      try { l.fn.call(this, { type }); } catch (e) { console.error(e); }
+    }
+  }
+  addEventListener(type, fn, opts) { (this._on[type] ||= []).push({ fn, once: !!(opts && opts.once) }); }
+  removeEventListener(type, fn) { this._on[type] = (this._on[type] || []).filter(l => l.fn !== fn); }
+  get src() { return this.cur.currentSrc || this.cur.src; }
+  set src(url) {
+    this._endFade();
+    if (url) this.cur.src = url; else { this.cur.removeAttribute('src'); this.cur.load(); }
+    this.cur.volume = this._muted ? 0 : this._vol;
+  }
+  set preload(v) { for (const el of this.els) el.preload = v; }
+  play() { return this.cur.play(); }
+  pause() { this.cur.pause(); }
+  get paused() { return this.cur.paused; }
+  get currentTime() { return this.cur.currentTime; }
+  set currentTime(t) { this.cur.currentTime = t; }
+  get duration() { return this.cur.duration; }
+  get volume() { return this._vol; }
+  set volume(v) { this._vol = v; if (!this._fade) this.cur.volume = v; }
+  get muted() { return this._muted; }
+  set muted(m) { this._muted = !!m; for (const el of this.els) el.muted = this._muted; }
+  get playbackRate() { return this._rate; }
+  set playbackRate(r) { this._rate = r; this.cur.playbackRate = r; }
+  /** Start loading the next song in the other player, from `start` seconds. */
+  prepare(url, start = 0) {
+    const abs = new URL(url, location.href).href;
+    if (this._fade || this.prepared?.url === abs) return;
+    const el = this.idle, p = this.prepared = { url: abs, start };
+    el.src = abs; el.load();
+    if (start) el.addEventListener('loadedmetadata', () => { if (this.prepared === p) el.currentTime = start; }, { once: true });
+  }
+  isReady(url) {
+    return !!this.prepared && this.prepared.url === new URL(url, location.href).href && this.idle.readyState >= 2;
+  }
+  /** Switch to the prepared song: blend over `fade` seconds (0 = straight on), then the old one stops. */
+  crossTo(fade, toVolume) {
+    const from = this.cur, to = this.idle;
+    this.prepared = null;
+    this._vol = toVolume;
+    to.playbackRate = this._rate;
+    to.volume = fade > 0 ? 0 : toVolume;
+    this.i = 1 - this.i;                 // the new song is the one the page sees from now on
+    to.play().catch(() => { this._emit('error'); });
+    this._emit('advanced');
+    if (!(fade > 0)) { from.pause(); this._clear(from); return; }
+    const start = performance.now(), fromVol = from.volume;
+    this._fade = { from, timer: setInterval(() => {
+      const f = Math.min(1, (performance.now() - start) / (fade * 1000));
+      from.volume = fromVol * Math.cos(f * Math.PI / 2);   // equal-power blend: no dip in the middle
+      to.volume = this._vol * Math.sin(f * Math.PI / 2);
+      if (f >= 1) this._endFade();
+    }, 40) };
+  }
+  _endFade() {
+    if (!this._fade) return;
+    clearInterval(this._fade.timer);
+    this._fade.from.pause(); this._clear(this._fade.from);
+    this._fade = null;
+    this.cur.volume = this._vol;
+  }
+  _clear(el) { el.removeAttribute('src'); el.load(); }
+}
+
+const audio = NATIVE ? new NativeAudio() : new DualAudio();
+
+// ------------------------------------------------------------------ skipping silence, song changes
+// The server measures how much silence each song starts and ends with; players skip it (Settings).
+const trimOn = () => S.settings.trim !== false;
+const leadOf = it => (trimOn() && it?.type === 'track' && it.lead > 0 ? it.lead : 0);
+const endOf = it => {
+  const d = it?.duration || 0;
+  return trimOn() && it?.type === 'track' && it.tail > 0 && d ? d - it.tail : d;
+};
+const blendSeconds = () => S.settings.blend ?? 3;
+// Songs that follow each other on the same album flow straight on (live albums, DJ mixes); others blend.
+function blendFor(it, n) {
+  if (!it || !n || it.type !== 'track' || n.type !== 'track') return 0;
+  if (n.album_id === it.album_id && P.queue[P.idx + 1] === n) return 0;
+  return Math.min(blendSeconds(), Math.max(0, (endOf(n) - leadOf(n)) / 4), Math.max(0, (endOf(it) - leadOf(it)) / 4));
+}
+// Android plays the song trimmed itself (cut to [lead, end]), so it can move on with the screen off.
+function nativeClip(it) {
+  if (!it || it.type !== 'track' || wantsTranscode(it) || isLong(it) || !trimOn()) return null;
+  const lead = leadOf(it), end = endOf(it);
+  return lead > 0 || end < (it.duration || 0) ? { start: lead, end } : null;
+}
 
 // ------------------------------------------------------------------ volume leveling
 // Songs are turned down toward the same loudness (never boosted, so nothing clips). Per device setting.
@@ -215,7 +322,7 @@ function sleepMenu(btn) {
 }
 
 audio.preload = 'auto';
-const P = { queue: [], idx: -1, shuffle: false, unshuffled: null, repeat: 'off', offset: 0, transcoding: false, logged: false, lastSave: 0 };
+const P = { queue: [], idx: -1, shuffle: false, unshuffled: null, repeat: S.settings.repeat || 'all', offset: 0, transcoding: false, logged: false, lastSave: 0 };
 const cur = () => P.queue[P.idx];
 const curTime = () => P.offset + (audio.currentTime || 0);
 const curDuration = () => {
@@ -279,15 +386,14 @@ function applyEq() {
     if (!eqActive() || !window.AudioContext) return;
     try {
       eqCtx = new AudioContext();
-      const src = eqCtx.createMediaElementSource(audio);
       eqPre = eqCtx.createGain();
+      for (const el of audio.elements || [audio]) eqCtx.createMediaElementSource(el).connect(eqPre);
       eqNodes = EQ_FREQS.map((f, i) => {
         const b = eqCtx.createBiquadFilter();
         b.type = i === 0 ? 'lowshelf' : i === EQ_FREQS.length - 1 ? 'highshelf' : 'peaking';
         b.frequency.value = f; b.Q.value = 1.1;
         return b;
       });
-      src.connect(eqPre);
       [eqPre, ...eqNodes].reduce((a, b) => { a.connect(b); return b; }).connect(eqCtx.destination);
       audio.addEventListener('play', () => eqCtx.resume().catch(() => { }));
     } catch (err) { eqCtx = null; toast('This browser can’t use the equalizer.', true); return; }
@@ -331,7 +437,7 @@ function loadAt(i, { autoplay = true, startAt = null } = {}) {
   saveEpisodeProgress(true);
   P.idx = i; P.logged = false; P.scrobble = null;
   const it = cur();
-  let start = startAt ?? 0;
+  let start = startAt ?? leadOf(it);
   if (startAt == null && it.type === 'episode' && !it.completed && it.position > 5 && (!it.duration || it.position < it.duration - 20)) start = it.position;
   if (startAt == null && it.type === 'track' && isLong(it)) {  // a long mix, live set or audiobook: carry on
     const pos = longPos()[it.id];
@@ -391,13 +497,13 @@ function togglePlay() {
 }
 function next(auto = false) {
   if (P.idx < 0) return;
-  if (auto && P.repeat === 'one') { seek(0); audio.play(); return; }
+  if (auto && P.repeat === 'one') { seek(leadOf(cur())); audio.play(); return; }
   if (P.idx < P.queue.length - 1) loadAt(P.idx + 1);
-  else if (P.repeat === 'all') loadAt(0);
-  else if (auto) { audio.pause(); seek(0); }
+  else if (canWrap()) loadAt(0);
+  else if (auto) { audio.pause(); seek(leadOf(cur())); }
 }
 function prev() {
-  if (curTime() > 3 || P.idx <= 0) seek(0);
+  if (curTime() > leadOf(cur()) + 3 || P.idx <= 0) seek(leadOf(cur()));
   else loadAt(P.idx - 1);
 }
 function seek(t) {
@@ -515,14 +621,49 @@ audio.addEventListener('timeupdate', () => {
   if (it.type === 'episode') saveEpisodeProgress();
   else if (isLong(it) && Math.abs(curTime() - (P.longSaved || 0)) >= 10) { P.longSaved = curTime(); saveLongPos(it, curTime()); }
 });
-audio.addEventListener('ended', () => {
+function songFinished() {
   P.logged = false; P.scrobble = null;  // a song on repeat counts again
   const it = cur();
   if (isLong(it)) saveLongPos(it, 0, true);  // finished: next time it starts from the beginning
   if (it?.type === 'episode') saveEpisodeProgress(true, true);
+}
+let endedAt = -1;  // the song whose end was already handled (silence skipped or blended)
+audio.addEventListener('ended', () => {
+  if (endedAt === P.idx && !NATIVE) return;
+  endedAt = P.idx;
+  if (!NATIVE && smoothNext(0)) return;  // the next song was ready in the other player: straight on
+  songFinished();
   if (S.sleep?.mode === 'end') { sleepDone(); return; }
   next(true);
 });
+// Browser only (Android does this itself): get the next song ready, blend into it, and skip a song's
+// silent ending. Runs on each 'timeupdate' (about 4 times a second, also in a background tab).
+function smoothTick() {
+  const it = cur();
+  if (NATIVE || !it || it.type !== 'track' || P.transcoding || audio.paused || seeking) return;
+  const t = curTime(), end = endOf(it), left = (end - t) / (audio.playbackRate || 1);
+  if (endedAt === P.idx) { if (left > 1) endedAt = -1; else return; }  // dragged back from the end
+  const n = nextForHint();
+  const smooth = n && n !== it && n.type === 'track' && !wantsTranscode(n) && S.sleep?.mode !== 'end';
+  if (smooth && left < 30) audio.prepare(urlFor(n), leadOf(n));
+  const fade = smooth ? blendFor(it, n) : 0;
+  if (left > Math.max(fade, 0.15)) return;
+  endedAt = P.idx;
+  if (smooth && smoothNext(fade)) return;
+  // nothing to blend into: end here, skipping the silent stretch
+  songFinished();
+  if (S.sleep?.mode === 'end') { sleepDone(); return; }
+  next(true);
+}
+function smoothNext(fade) {
+  const n = nextForHint();
+  if (!n || n.type !== 'track' || n === cur() || wantsTranscode(n) || !audio.isReady?.(urlFor(n))) return false;
+  songFinished();
+  saveEpisodeProgress(true);
+  audio.crossTo(fade, volumeFor(n));  // fires 'advanced': the queue moves on below
+  return true;
+}
+audio.addEventListener('timeupdate', smoothTick);
 audio.addEventListener('error', async () => {
   if (!audio.src || audio.src === location.href) return;
   const it = cur();
@@ -540,19 +681,20 @@ audio.addEventListener('error', async () => {
   toast(`Can't play ${name}${why ? ': ' + why : ''}`, true);
 });
 
+// The player moved on to the next song by itself: Android (gapless, works with the screen off) or the
+// browser's second player (blended or straight on).
+audio.addEventListener('advanced', () => {
+  const before = cur();
+  if (before?.type === 'episode') saveEpisodeProgress(true, true);
+  if (P.repeat !== 'one') P.idx = P.idx < P.queue.length - 1 ? P.idx + 1 : 0;
+  const now = cur();
+  P.transcoding = now ? wantsTranscode(now) : false; P.offset = 0; P.logged = false; P.scrobble = null;
+  renderNowPlaying();
+  applyVolume();
+  persistQueue(); // also hands Android the following song
+});
 if (NATIVE) {
   audio.addEventListener('sleep', () => sleepDone());
-  // Android moved on to the hinted next song by itself (gapless, works with the screen off).
-  audio.addEventListener('advanced', () => {
-    const before = cur();
-    if (before?.type === 'episode') saveEpisodeProgress(true, true);
-    if (P.repeat !== 'one') P.idx = P.idx < P.queue.length - 1 ? P.idx + 1 : 0;
-    const now = cur();
-    P.transcoding = now ? wantsTranscode(now) : false; P.offset = 0; P.logged = false; P.scrobble = null;
-    renderNowPlaying();
-    applyVolume();
-    persistQueue(); // also hands Android the following song
-  });
   audio.addEventListener('nexttrack', () => next());
   audio.addEventListener('previoustrack', () => prev());
 }
@@ -586,10 +728,16 @@ $('#btn-fwd30').onclick = () => seek(curTime() + 30);
 $('#btn-back15').onclick = () => seek(Math.max(0, curTime() - 15));
 $('#btn-prev').onclick = prev;
 $('#btn-shuffle').onclick = () => setShuffle(!P.shuffle);
-$('#btn-repeat').onclick = () => {
-  P.repeat = { off: 'all', all: 'one', one: 'off' }[P.repeat];
+function syncRepeatButton() {
   $('#btn-repeat').classList.toggle('on', P.repeat !== 'off');
   $('#btn-repeat').classList.toggle('one', P.repeat === 'one');
+  $('#btn-repeat').title = { off: 'Repeat is off', all: 'Repeating the list', one: 'Repeating this song' }[P.repeat];
+}
+syncRepeatButton();
+$('#btn-repeat').onclick = () => {
+  P.repeat = { off: 'all', all: 'one', one: 'off' }[P.repeat];
+  S.settings.repeat = P.repeat; store.set('settings', S.settings);  // stays as you set it
+  syncRepeatButton();
   persistQueue();
 };
 $('#btn-queue').onclick = () => { $('#queue-panel').classList.toggle('hidden'); $('#btn-queue').classList.toggle('on'); renderQueue(); };
@@ -918,9 +1066,9 @@ function resumeRemote() {
 function restoreQueue() {
   const q = store.get('queue', null);
   if (!q || !q.queue?.length) return;
-  P.queue = q.queue; P.idx = Math.min(q.idx, q.queue.length - 1); P.repeat = q.repeat || 'off';
+  P.queue = q.queue; P.idx = Math.min(q.idx, q.queue.length - 1); P.repeat = S.settings.repeat || 'all';
   P.shuffle = !!q.shuffle; $('#btn-shuffle').classList.toggle('on', P.shuffle);
-  $('#btn-repeat').classList.toggle('on', P.repeat !== 'off'); $('#btn-repeat').classList.toggle('one', P.repeat === 'one');
+  syncRepeatButton();
   P.resumeAt = q.pos || 0;
   if (NATIVE && audio.src) { // the app kept playing while the page reloaded
     P.offset = q.offset || 0; P.transcoding = !!q.transcoding;
@@ -1034,7 +1182,7 @@ document.addEventListener('keydown', e => {
   else if (k === 'm') $('#btn-mute').click();
   else if (k === 'l') $('#np-like').click();
   else if (k === 's') { $('#btn-shuffle').click(); toast(P.shuffle ? 'Shuffle on' : 'Shuffle off'); }
-  else if (k === 'r') { $('#btn-repeat').click(); toast({ off: 'Repeat off', all: 'Repeat all', one: 'Repeat this song' }[P.repeat]); }
+  else if (k === 'r') { $('#btn-repeat').click(); toast({ off: 'Repeat off', all: 'Repeating the list', one: 'Repeating this song' }[P.repeat]); }
   else if (k === 'q') $('#btn-queue').click();
   else if (k === 'f') { if (!sheet.classList.contains('hidden')) closeSheet(); else if (cur()) openSheet(); }
 });
@@ -2313,6 +2461,11 @@ const views = {
         .map(([v, l]) => `<option value="${v}" ${v === q ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
         <label class="auto-dl level-row"><input type="checkbox" id="level" ${S.settings.level === false ? '' : 'checked'}><span class="switch" aria-hidden="true"></span>
           <span><b>Volume leveling</b><br><small class="muted">Turns down songs that are much louder than the rest, so you don't have to reach for the volume between tracks.</small></span></label>
+        <label class="auto-dl level-row"><input type="checkbox" id="trim" ${trimOn() ? 'checked' : ''}><span class="switch" aria-hidden="true"></span>
+          <span><b>Skip silence</b><br><small class="muted">Skips the quiet seconds some songs start or end with.</small></span></label>
+        <div class="form-row"><label style="flex:1">Song changes<br><small class="muted">${NATIVE ? 'In the Android app songs follow each other without a gap. Blending is in the browser.' : 'Blend each song into the next. Songs that follow each other on the same album always flow straight on.'}</small></label>
+          <select id="blend" ${NATIVE ? 'disabled' : ''}>${[[0, 'No blend (gapless)'], [2, 'Blend 2 seconds'], [3, 'Blend 3 seconds'], [5, 'Blend 5 seconds'], [8, 'Blend 8 seconds']]
+          .map(([v, l]) => `<option value="${v}" ${v === blendSeconds() ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
         <div class="form-row"><label style="flex:1">Equalizer<br><small class="muted">${eqActive() ? `On: ${esc(EQ_PRESETS[eqConf().preset]?.[0] || 'Custom')}` : 'Off'}</small></label>
           <button class="btn small" data-act="eq">Adjust</button></div>
         <div class="form-row"><label style="flex:1">Full-screen player<br><small class="muted">Show the album cover large, or on a spinning record.</small></label>
@@ -2842,6 +2995,8 @@ function wireSettings() {
   }
   $('#logout').onclick = async () => { await api('/logout', { method: 'POST' }).catch(() => { }); forgetAccount(); location.reload(); };
   $('#np-style').onchange = e => { S.settings.npStyle = e.target.value; store.set('settings', S.settings); applyLook(); };
+  $('#trim').onchange = e => { S.settings.trim = e.target.checked; store.set('settings', S.settings); persistQueue(); toast(e.target.checked ? 'Skipping silence' : 'Playing songs in full'); };
+  $('#blend').onchange = e => { S.settings.blend = +e.target.value; store.set('settings', S.settings); toast(+e.target.value ? `Songs blend over ${e.target.value} seconds` : 'Songs follow each other without a gap'); };
   $('#level').onchange = e => { S.settings.level = e.target.checked; store.set('settings', S.settings); applyVolume(); persistQueue(); toast(e.target.checked ? 'Volume leveling on' : 'Volume leveling off'); };
   $('#quality').onchange = e => { S.settings.quality = e.target.value; store.set('settings', S.settings); toast('Applies from the next song'); };
   $('#pw-form').onsubmit = async e => {

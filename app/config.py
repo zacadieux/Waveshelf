@@ -88,6 +88,8 @@ HIDE_DUPLICATES = _bool(os.environ.get("HIDE_DUPLICATES"), True)
 LOOKUP_PACE = (os.environ.get("LOOKUP_PACE") or "normal").strip().lower()
 # Volume leveling: measure how loud songs are (tags first, else ffmpeg in the background)
 LEVEL_VOLUME = _bool(os.environ.get("LEVEL_VOLUME"), True)
+# Measure the silence at the start and end of each song so players can skip it (files are never changed).
+TRIM_SILENCE = _bool(os.environ.get("TRIM_SILENCE"), True)
 # Look up lyrics on LRCLIB when a song has no .lrc file or lyrics tag (only when someone opens them)
 LYRICS_ONLINE = _bool(os.environ.get("LYRICS_ONLINE"), True)
 BACKUP_DAYS = float(os.environ.get("BACKUP_DAYS", "1"))   # back up the database this often (0 = never)

@@ -141,6 +141,7 @@ def admin_user(user: dict = Depends(current_user)) -> dict:
 
 TRACK_SQL = """
 SELECT t.id, t.title, t.duration, t.track_no, t.disc_no, t.year, t.genre, t.format, t.added_at, t.lufs,
+       t.lead_trim, t.tail_trim,
        a.id AS artist_id, COALESCE(t.artist_credit, a.name) AS artist, al.id AS album_id, al.title AS album,
        aa.name AS album_artist, (l.track_id IS NOT NULL) AS liked
 FROM tracks t

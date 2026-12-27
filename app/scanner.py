@@ -287,7 +287,7 @@ def _process_dir(conn, directory, files, existing, caches, full, root=None):
                                  "NOT IN ('ignored','manual')", (album_id,))
             conn.execute("DELETE FROM lyrics WHERE track_id=?", (ex["id"],))  # may have new lyrics tags
             # the file changed: take loudness from its tags again, or measure it again
-            conn.execute("UPDATE tracks SET lufs=?, loud_status=? WHERE id=?",
+            conn.execute("UPDATE tracks SET lufs=?, loud_status=?, lead_trim=NULL, tail_trim=NULL WHERE id=?",
                          (m["lufs"], "tag" if m["lufs"] is not None else None, ex["id"]))
             status["updated"] += 1
         else:

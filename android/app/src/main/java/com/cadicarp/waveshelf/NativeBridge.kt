@@ -143,8 +143,16 @@ class NativeBridge(private val activity: MainActivity) {
     @JavascriptInterface
     fun pause() = withPlayer { it.pause() }
 
+    /** The page counts time from the start of the file; a song cut to skip its silent start begins later. */
     @JavascriptInterface
-    fun seek(seconds: Double) = withPlayer { it.seekTo((seconds * 1000).toLong().coerceAtLeast(0)) }
+    fun seek(seconds: Double) = withPlayer { c ->
+        val skip = clipStart[c.currentMediaItem?.mediaId] ?: 0L
+        c.seekTo(((seconds * 1000).toLong() - skip).coerceAtLeast(0))
+    }
+
+    /** Lets the page know this app version skips songs' silent ends itself. */
+    @JavascriptInterface
+    fun canClip(): Boolean = true
 
     @JavascriptInterface
     fun setVolume(volume: Double) = withPlayer { it.volume = volume.toFloat().coerceIn(0f, 1f) }
@@ -232,14 +240,17 @@ class NativeBridge(private val activity: MainActivity) {
     private fun updateState() {
         val c = controller ?: return
         val dur = c.duration
+        val skip = clipStart[c.currentMediaItem?.mediaId] ?: 0L  // report times from the start of the file
         stateJson = JSONObject()
             .put("src", c.currentMediaItem?.mediaId ?: "")
-            .put("pos", c.currentPosition / 1000.0)
-            .put("dur", if (dur == C.TIME_UNSET) -1.0 else dur / 1000.0)
+            .put("pos", (c.currentPosition + skip) / 1000.0)
+            .put("dur", if (dur == C.TIME_UNSET) -1.0 else (dur + skip) / 1000.0)
             .put("paused", !c.playWhenReady)
             .put("buffering", c.playbackState == Player.STATE_BUFFERING)
             .toString()
     }
+
+    private val clipStart = HashMap<String, Long>()  // mediaId -> ms skipped at its start
 
     private fun mediaItem(o: JSONObject): MediaItem {
         val url = o.getString("url")
@@ -253,10 +264,21 @@ class NativeBridge(private val activity: MainActivity) {
             .setArtist(meta.optString("artist").ifEmpty { null })
             .setAlbumTitle(meta.optString("album").ifEmpty { null })
         meta.optString("artwork").ifEmpty { null }?.let { md.setArtworkUri(Uri.parse(activity.authorize(it))) }
-        return MediaItem.Builder()
+        val b = MediaItem.Builder()
             .setMediaId(url)
             .setUri(activity.authorize(url))
             .setMediaMetadata(md.build())
-            .build()
+        // {start, end} in seconds: play only that part (skips the song's silent start and end)
+        val clip = o.optJSONObject("clip")
+        if (clip != null) {
+            val startMs = (clip.optDouble("start", 0.0) * 1000).toLong().coerceAtLeast(0)
+            val endMs = (clip.optDouble("end", 0.0) * 1000).toLong()
+            val cfg = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(startMs)
+            if (endMs > startMs + 1000) cfg.setEndPositionMs(endMs)
+            b.setClippingConfiguration(cfg.build())
+            if (clipStart.size > 200) clipStart.clear()
+            clipStart[url] = startMs
+        } else clipStart.remove(url)
+        return b.build()
     }
 }

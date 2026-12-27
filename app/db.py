@@ -40,6 +40,7 @@ ARTIST_COLUMNS = [
 ]
 TRACK_COLUMNS = [
     ("lufs", "REAL"), ("loud_status", "TEXT"),  # loudness for volume leveling: from tags, or measured
+    ("lead_trim", "REAL"), ("tail_trim", "REAL"),  # seconds of silence at the start / end (players skip them)
     ("tag_title", "TEXT"), ("tag_artist", "TEXT"), ("tag_album", "TEXT"), ("tag_albumartist", "TEXT"),
     ("tag_track_no", "INTEGER"), ("tag_disc_no", "INTEGER"), ("tag_year", "INTEGER"), ("tag_genre", "TEXT"),
     ("tag_mb_album_id", "TEXT"), ("tag_mb_track_id", "TEXT"), ("album_from_folder", "INTEGER DEFAULT 0"),
@@ -49,7 +50,7 @@ ALBUM_COLUMNS = [("gaps_checked", "INTEGER")]
 PODCAST_COLUMNS = [("kind", "TEXT DEFAULT 'rss'"), ("directory_id", "TEXT")]
 SUBSCRIPTION_COLUMNS = [("auto_download", "INTEGER NOT NULL DEFAULT 0")]
 EPISODE_COLUMNS = [("auto", "INTEGER NOT NULL DEFAULT 0"),  # 1 = downloaded by auto-download (managed by it)
-                   ("chapters_url", "TEXT"), ("chapters", "TEXT")]  # chapter list link from the feed; the list itself (JSON)  # 1 = downloaded by auto-download (managed by it)
+                   ("chapters_url", "TEXT"), ("chapters", "TEXT")]  # chapter list link from the feed; the list itself (JSON)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (

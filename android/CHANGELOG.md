@@ -1,5 +1,9 @@
 # Waveshelf for Android — changes
 
+## 1.5.0
+- Skips the silence some songs start or end with, so one song flows into the next (turn it off in Settings → Skip silence).
+- A list starts over when it's done, unless you change the repeat button.
+
 ## 1.4.2
 - Podcast episodes also have a "back 15 seconds" button in the notification and on the lock screen.
 
