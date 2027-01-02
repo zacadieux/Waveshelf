@@ -94,6 +94,8 @@ TRIM_SILENCE = _bool(os.environ.get("TRIM_SILENCE"), True)
 LYRICS_ONLINE = _bool(os.environ.get("LYRICS_ONLINE"), True)
 BACKUP_DAYS = float(os.environ.get("BACKUP_DAYS", "1"))   # back up the database this often (0 = never)
 BACKUP_KEEP = max(1, int(os.environ.get("BACKUP_KEEP", "7")))
+# Where backups go. Point it at another drive (mounted into the container) so a copy survives losing the data folder.
+BACKUP_DIR = os.path.abspath(os.environ.get("BACKUP_DIR") or os.path.join(DATA_DIR, "backups"))
 YOUTUBE_PODCASTS = _bool(os.environ.get("YOUTUBE_PODCASTS"), True)
 # Netscape-format cookies.txt from a browser signed in to YouTube, for when YouTube asks the server to "confirm you're not a bot"
 YOUTUBE_COOKIES = os.environ.get("YOUTUBE_COOKIES") or (os.path.join(DATA_DIR, "youtube-cookies.txt")

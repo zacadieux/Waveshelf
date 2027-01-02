@@ -862,3 +862,7 @@ body:not(.np-turntable):not(.playing) #sh-cover { transform: scale(.94); }
 .get-app .addr-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .get-app code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 8px 10px;
   border-radius: 8px; background: var(--panel); border: 1px solid var(--grain); font-size: 14px; user-select: all; }
+
+/* first-time setup: restore a backup instead */
+#setup-restore select { width: 100%; }
+#setup-restore .btn { align-self: flex-start; }

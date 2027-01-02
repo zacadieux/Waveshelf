@@ -64,6 +64,13 @@ def _safe_backup():
 @asynccontextmanager
 async def lifespan(_app):
     db.init()
+    with db.session() as conn:
+        fresh = not conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    if fresh and backup.listing():
+        log.warning("The database has no accounts, but there are backups in %s. If Waveshelf ran here before, "
+                    "its data folder may not have been mounted (a drive that wasn't ready, a changed path). "
+                    "Check that before creating a new account, or restore a backup from the sign-in page.",
+                    backup.DIR)
     log.info("Music folders: %s | data: %s | ffmpeg: %s", config.MUSIC_DIRS, config.DATA_DIR, FFMPEG or "not found")
     metadata.start()
     threading.Thread(target=podcasts.trim_all, daemon=True).start()  # apply the episode limit to existing shows
@@ -1490,6 +1497,84 @@ async def backup_now(user=Depends(admin_user)):
         return await asyncio.to_thread(backup.make)
     except Exception as exc:
         raise HTTPException(500, f"Backup failed: {exc}")
+
+
+async def _receive_backup(request: Request) -> str:
+    """An uploaded backup file (the request body), checked and kept in the backups folder."""
+    part, size = backup.upload_path(), 0
+    try:
+        with open(part, "wb") as f:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > backup.MAX_UPLOAD:
+                    raise backup.NotABackup("That file is too big to be a Waveshelf backup")
+                f.write(chunk)
+        return await asyncio.to_thread(backup.adopt, part)
+    except backup.NotABackup as exc:
+        if os.path.exists(part):
+            os.remove(part)
+        raise HTTPException(400, str(exc)) from exc
+
+
+def _restore(path: str) -> dict:
+    try:
+        info = backup.restore(path)
+    except backup.NotABackup as exc:
+        raise HTTPException(400, str(exc)) from exc
+    auth.forget()
+    threading.Thread(target=scanner.scan, daemon=True).start()  # match the library to what's on disk now
+    return info
+
+
+def _setup_open():
+    with db.session() as conn:
+        if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]:
+            raise HTTPException(403, "This server is already set up")
+
+
+@app.get("/api/setup/backups")
+def setup_backups():
+    """Before the first account is made: backups in the data folder, so a server that lost its database
+    (e.g. a drive that didn't mount) can pick up where it left off instead of starting over."""
+    _setup_open()
+    out = []
+    for b in backup.listing():
+        try:
+            out.append({**b, **backup.inspect(os.path.join(backup.DIR, b["name"]))})
+        except backup.NotABackup:
+            continue
+    return {"backups": out}
+
+
+@app.post("/api/setup/restore/{name}")
+async def setup_restore(name: str):
+    _setup_open()
+    path = backup.path_of(name)
+    if not path:
+        raise HTTPException(404, "No backup with that name")
+    return await asyncio.to_thread(_restore, path)
+
+
+@app.post("/api/setup/restore-upload")
+async def setup_restore_upload(request: Request):
+    _setup_open()
+    path = await _receive_backup(request)
+    return await asyncio.to_thread(_restore, path)
+
+
+@app.post("/api/admin/backups/{name}/restore")
+async def admin_restore(name: str, user=Depends(admin_user)):
+    path = backup.path_of(name)
+    if not path:
+        raise HTTPException(404, "No backup with that name")
+    return await asyncio.to_thread(_restore, path)
+
+
+@app.post("/api/admin/backups/upload")
+async def admin_upload_backup(request: Request, user=Depends(admin_user)):
+    """Keep a backup file from elsewhere (restore it with .../restore)."""
+    path = await _receive_backup(request)
+    return next(b for b in backup.listing() if b["name"] == os.path.basename(path))
 
 
 @app.get("/api/admin/backups/{name}")

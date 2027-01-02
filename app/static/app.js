@@ -2538,12 +2538,15 @@ async function backupPanel() {
   const b = await api('/admin/backups');
   const every = !b.every_days ? 'Automatic backups are off (BACKUP_DAYS=0).'
     : `Accounts, playlists, likes, play history and podcast progress are copied ${b.every_days === 1 ? 'every day' : `every ${b.every_days} days`}; the newest ${b.keep} are kept in <code>${esc(b.folder)}</code>.`;
-  const rows = b.backups.map(x => `<div class="user-row"><span>${new Date(x.created * 1000).toLocaleString()} <span class="muted">${fmtBytes(x.size)}</span></span>
-    <a class="btn small" href="/api/admin/backups/${encodeURIComponent(x.name)}" download>Download</a></div>`).join('');
+  const kind = n => n.includes('before-restore') ? ' <span class="badge">before a restore</span>' : n.includes('uploaded') ? ' <span class="badge">uploaded</span>' : '';
+  const rows = b.backups.map(x => `<div class="user-row"><span>${new Date(x.created * 1000).toLocaleString()} <span class="muted">${fmtBytes(x.size)}</span>${kind(x.name)}</span>
+    <span class="user-acts"><a class="btn small" href="/api/admin/backups/${encodeURIComponent(x.name)}" download>Download</a>
+    <button class="btn small" data-restore="${esc(x.name)}" data-when="${esc(new Date(x.created * 1000).toLocaleString())}">Restore</button></span></div>`).join('');
   return `<p class="muted" style="font-size:14px;margin-top:-6px">${every} Your music files aren't included; they stay where they are.</p>
     ${rows || '<p class="muted">No backups yet.</p>'}
-    <div class="form-row" style="margin-top:14px"><button class="btn" id="backup-now">Back up now</button></div>
-    <p class="muted" style="font-size:13px">To restore: stop Waveshelf, replace <code>waveshelf.db</code> in the data folder with a downloaded backup (renamed to <code>waveshelf.db</code>), and start it again.</p>`;
+    <div class="form-row" style="margin-top:14px"><button class="btn" id="backup-now">Back up now</button>
+      <label class="btn">Restore from a file…<input type="file" id="backup-file" accept=".db,application/octet-stream" hidden></label></div>
+    <p class="muted" style="font-size:13px">Restoring puts accounts, playlists, likes, history and podcast progress back as they were in that copy. A copy of how things are now is saved first, so you can undo it.</p>`;
 }
 async function duplicatesBlock() {
   const d = await api('/admin/duplicates');
@@ -2582,7 +2585,33 @@ function wireFlagPanel() {
     $('#flag-panel').innerHTML = await flagPanel(); wireFlagPanel();
   };
 }
+async function restoreBackup(what, run) {
+  if (!await confirmModal('Restore this backup?', `Everything goes back to how it was ${what}: accounts, playlists, likes, history and podcast progress. How things are now is saved as a backup first, so you can undo this.`, 'Restore')) return;
+  toast('Restoring…');
+  try {
+    const r = await run();
+    toast(`Restored: ${plural(r.users, 'account')}, ${plural(r.playlists, 'playlist')}`);
+    setTimeout(() => location.reload(), 1200);  // sign-ins may have changed with it
+  } catch (e) { toast(e.message, true); }
+}
+async function uploadBackup(file, url) {
+  const r = await fetch(url, { method: 'POST', body: file, headers: { 'content-type': 'application/octet-stream' } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || `Upload failed (${r.status})`);
+  return j;
+}
 function wireBackupPanel() {
+  for (const b of $$('[data-restore]')) b.onclick = () => restoreBackup(`on ${b.dataset.when}`,
+    () => api(`/admin/backups/${encodeURIComponent(b.dataset.restore)}/restore`, { method: 'POST' }));
+  const file = $('#backup-file');
+  if (file) file.onchange = async () => {
+    const f = file.files[0]; file.value = '';
+    if (!f) return;
+    let kept;
+    try { toast('Checking the file…'); kept = await uploadBackup(f, '/api/admin/backups/upload'); }
+    catch (e) { return toast(e.message, true); }
+    restoreBackup(`in ${f.name}`, () => api(`/admin/backups/${encodeURIComponent(kept.name)}/restore`, { method: 'POST' }));
+  };
   const btn = $('#backup-now');
   if (!btn) return;
   btn.onclick = async () => {
@@ -3164,7 +3193,48 @@ function showLogin(status) {
   $('#login-form').password.autocomplete = loginMode === 'login' ? 'current-password' : 'new-password';
   $('#login-toggle').classList.toggle('hidden', !(status?.allow_signup || S.allowSignup) || loginMode === 'setup');
   $('#login-toggle').textContent = loginMode === 'signup' ? 'I already have an account' : 'Create an account';
-  if (loginMode !== 'setup') offerApp();
+  if (loginMode !== 'setup') offerApp(); else offerRestore();
+}
+// A server with no accounts but with backups lost its database (a drive that didn't mount, a data
+// folder that moved): offer to pick up where it left off instead of starting over.
+async function offerRestore() {
+  const box = $('#setup-restore');
+  let list = [];
+  try { list = (await (await fetch('/api/setup/backups')).json()).backups || []; } catch { }
+  const done = async run => {
+    box.querySelectorAll('button, input').forEach(el => { el.disabled = true; });
+    $('#setup-restore-msg').textContent = 'Restoring…';
+    try {
+      const r = await run();
+      loginMode = 'login'; box.classList.add('hidden');
+      showLogin();
+      $('#login-sub').textContent = `Restored ${plural(r.users, 'account')} and ${plural(r.playlists, 'playlist')}. Sign in as before.`;
+    } catch (e) {
+      $('#setup-restore-msg').textContent = e.message;
+      box.querySelectorAll('button, input').forEach(el => { el.disabled = false; });
+    }
+  };
+  const when = b => new Date(b.created * 1000).toLocaleString();
+  const newest = list[0];
+  box.innerHTML = `<h2>Pick up where you left off</h2>
+    ${newest ? `<p class="muted">This server has no accounts yet, but it has ${plural(list.length, 'backup')}. If Waveshelf was set up here before, restore the newest one to get your accounts, playlists and history back.</p>
+      <button class="btn primary" id="setup-restore-newest">Restore the backup from ${esc(when(newest))}</button>
+      <p class="muted small">${plural(newest.users, 'account')}, ${plural(newest.playlists, 'playlist')}, ${plural(newest.tracks, 'song')}</p>
+      ${list.length > 1 ? `<select id="setup-restore-pick">${list.map(b => `<option value="${esc(b.name)}">${esc(when(b))} · ${plural(b.users, 'account')}</option>`).join('')}</select>
+        <button class="btn" id="setup-restore-picked">Restore the chosen one</button>` : ''}`
+      : '<p class="muted">Had Waveshelf here before? Restore a backup you downloaded from its Settings.</p>'}
+    <label class="btn">Restore from a file…<input type="file" id="setup-restore-file" accept=".db,application/octet-stream" hidden></label>
+    <p id="setup-restore-msg" class="muted"></p>`;
+  box.classList.remove('hidden');
+  const post = name => async () => {
+    const r = await fetch(`/api/setup/restore/${encodeURIComponent(name)}`, { method: 'POST' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || 'Restore failed');
+    return j;
+  };
+  if (newest) $('#setup-restore-newest').onclick = () => done(post(newest.name));
+  if ($('#setup-restore-picked')) $('#setup-restore-picked').onclick = () => done(post($('#setup-restore-pick').value));
+  $('#setup-restore-file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) done(() => uploadBackup(f, '/api/setup/restore-upload')); };
 }
 // Offer the Android app on the sign-in page (not inside the app itself).
 async function offerApp() {
